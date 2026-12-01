@@ -217,13 +217,14 @@ encoded() {
 }
 
 # A string as JSON, in quotes: \ and " and the control characters escaped; everything else as it is (UTF-8 too).
+# Each replacement is in quotes: bash 5.2 reads an unquoted \\ there as one backslash, and an & as what matched.
 json_string() {
     local LC_ALL=C s=$1 out='' i char n bs='\' q='"'
-    s=${s//"$bs"/$bs$bs}
-    s=${s//"$q"/$bs$q}
-    s=${s//$'\n'/${bs}n}
-    s=${s//$'\t'/${bs}t}
-    s=${s//$'\r'/${bs}r}
+    s=${s//"$bs"/"$bs$bs"}
+    s=${s//"$q"/"$bs$q"}
+    s=${s//$'\n'/"${bs}n"}
+    s=${s//$'\t'/"${bs}t"}
+    s=${s//$'\r'/"${bs}r"}
     if [[ $s == *[[:cntrl:]]* ]]; then
         for ((i = 0; i < ${#s}; i++)); do
             char=${s:i:1}
