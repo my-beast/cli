@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `mybeast-errors`: read and triage a project's issues, and ask whether a release is clean. See `errors/README.md`.
+
 ## 0.3.0 - 2026-11-17
 
 - `mybeast-translations` (1), a fourth command: an app's own words in and out of its repo with My Beast

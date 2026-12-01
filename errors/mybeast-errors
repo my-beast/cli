@@ -1,0 +1,613 @@
+#!/usr/bin/env bash
+# mybeast-errors - read and triage a project's issues in My Beast Errors, and ask whether a release is clean.
+#
+#   mybeast-errors status
+#   mybeast-errors issues [--env production] [--tab inbox] [--search "words"] [--release V] [--new-in V] [--seen 24h] [--limit 25] [--page 1] [--json]
+#   mybeast-errors show ISSUE [--json]
+#   mybeast-errors resolve ISSUE [--note "why"]
+#   mybeast-errors reopen ISSUE
+#   mybeast-errors snooze ISSUE [--hours 24]
+#   mybeast-errors note ISSUE "text"
+#   mybeast-errors gate --release V [--env production] [--minutes 30] [--wait] [--json]
+#
+# Reads MYBEAST_ERRORS_URL (default https://services.my-beast.com/errors) and MYBEAST_ERRORS_KEY (an agent key, ak_….…,
+# made on the project's Settings → Keys in Errors; a server secret, sk_….…, reads and asks the gate) from the
+# environment or from ~/.config/mybeast/errors.env. Bash and curl, nothing else; bash 3.2 (macOS) and up. The key goes
+# to curl on its standard input, never on its command line. The service is asked for plain text, and answers with
+# the first line for this command and the rest for you; --json asks for JSON and prints it as it came.
+#
+# Exit codes: 0 done (a gate: clean), 1 a gate: broken, 2 its own refusals (a wrong call, no settings), 3 the service
+# could not be asked or refused, 4 a gate: early or unheard.
+
+set -euo pipefail
+
+VERSION=1
+SELF=${0##*/}
+CONFIG_HINT='~/.config/mybeast/errors.env'
+DEFAULT_URL='https://services.my-beast.com/errors'
+WORK=
+JSON=0
+A=()
+
+say() { printf '%s: %s\n' "$SELF" "$*" >&2; }
+die() {
+    say "$*"
+    exit 2
+}
+wrong() { die "$* (see $SELF help)"; }
+fail() { # the service could not be asked, or did not take it
+    say "$*"
+    exit 3
+}
+
+usage() {
+    cat <<EOF
+$SELF $VERSION - read and triage a project's issues in My Beast Errors, and ask whether a release is clean
+
+  $SELF status
+  $SELF issues [--env NAME] [--tab TAB] [--search WORDS] [--release V] [--new-in V] [--seen 24h] [--limit N] [--page N] [--json]
+  $SELF show ISSUE [--json]
+  $SELF resolve ISSUE [--note TEXT]
+  $SELF reopen ISSUE
+  $SELF snooze ISSUE [--hours N]
+  $SELF note ISSUE TEXT
+  $SELF gate --release V [--env NAME] [--minutes N] [--wait] [--json]
+
+ISSUE is an issue's id (a UUID); show takes an event's reference (8 hex) too.
+$SELF COMMAND --help says more about one command.
+
+Needs MYBEAST_ERRORS_KEY (an agent key: the project's Settings → Keys in Errors) and, if it is not the default,
+MYBEAST_ERRORS_URL, exported or in ${CONFIG_HINT}.
+Ends with 0, 1 (a gate: broken), 2 (a wrong call), 3 (the service could not be asked, or refused) or 4 (a gate: early
+or unheard).
+EOF
+}
+
+help_for() { # $1 the command
+    case $1 in
+        status)
+            cat <<EOF
+$SELF status
+  Asks who the key is: the project, and each environment with when it was last heard and its release.
+EOF
+            ;;
+        issues)
+            cat <<EOF
+$SELF issues [--env NAME] [--tab TAB] [--search WORDS] [--release V] [--new-in V] [--seen 24h] [--limit N] [--page N] [--json]
+  Lists the project's issues, the most harmful first, two lines each.
+  --env       an environment of the project (default: its production one)
+  --tab       inbox (default), new, regressed, snoozed, resolved, ignored or all
+  --search    words of the title, or an event's reference
+  --release   issues seen in this release
+  --new-in    issues first seen in this release
+  --seen      seen within 1h, 24h, 7d or 30d
+  --limit     1 to 100 (25)
+  --page      from 1
+  --json      prints the service's JSON as it came
+EOF
+            ;;
+        show)
+            cat <<EOF
+$SELF show ISSUE [--json]
+  Prints one issue whole, as Markdown: what broke, where and how often; the chain of exceptions with the code
+  around the app's own frames; the steps just before; what the app's own code said of the moment; what differs
+  between its events; the team's notes. Its times are UTC. ISSUE is an issue's id or an event's reference (8 hex).
+EOF
+            ;;
+        resolve)
+            cat <<EOF
+$SELF resolve ISSUE [--note TEXT]
+  Marks an issue resolved. If it happens again in a newer release, it opens again as a regression. The note goes in
+  its activity. It never tells customers anything: that stays a person's choice on the issue's page. Needs an agent
+  key.
+EOF
+            ;;
+        reopen)
+            cat <<EOF
+$SELF reopen ISSUE
+  Opens a resolved, snoozed or ignored issue again. Needs an agent key.
+EOF
+            ;;
+        snooze)
+            cat <<EOF
+$SELF snooze ISSUE [--hours N]
+  Hides an issue from the inbox for 1 to 720 hours (24). Needs an agent key.
+EOF
+            ;;
+        note)
+            cat <<EOF
+$SELF note ISSUE TEXT
+  Adds a note to an issue's activity: up to 2000 characters. Needs an agent key.
+EOF
+            ;;
+        gate)
+            cat <<EOF
+$SELF gate --release V [--env NAME] [--minutes N] [--wait] [--json]
+  Asks whether a release is clean in an environment: the first --minutes (5 to 720, 30) after it went live there.
+  Ends 0 when it is clean, 1 when it is broken (an issue first seen in it, one that came back in it, or a known
+  one firing far faster in it), 4 when it is early (nothing wrong so far, and time to go) or unheard (no app spoke
+  at this release since it went live: Errors cannot vouch for it).
+  --wait      asks again every 30 seconds until it is clean or broken. An unheard release is waited for 10
+              minutes, then the command ends 4. A failed call is tried again 5 times in a row, then it ends 3.
+  --json      prints the service's last answer as it came
+  A server secret may ask the gate, so a deploy that holds one needs no other key.
+EOF
+            ;;
+    esac
+}
+
+cleanup() {
+    if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
+}
+trap cleanup EXIT
+
+# ------------------------------------------------------------------------------------------------------- settings
+
+# A NAME=value file is read, never sourced; it must be readable by its owner only.
+config_value() { # $1 file, $2 name
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line#export }
+        case $line in
+            "$2"=*)
+                line=${line#"$2"=}
+                line=${line%\"}
+                line=${line#\"}
+                line=${line%\'}
+                line=${line#\'}
+                printf '%s' "$line"
+                return 0
+                ;;
+        esac
+    done <"$1"
+}
+
+settings() {
+    local file=${MYBEAST_ERRORS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/mybeast/errors.env}
+
+    if { [ -z "${MYBEAST_ERRORS_URL:-}" ] || [ -z "${MYBEAST_ERRORS_KEY:-}" ]; } && [ -f "$file" ]; then
+        if [ -n "$(find "$file" -prune \( -perm -004 -o -perm -040 \) 2>/dev/null)" ]; then
+            die "$file can be read by others: chmod 600 $file"
+        fi
+        : "${MYBEAST_ERRORS_URL:=$(config_value "$file" MYBEAST_ERRORS_URL)}"
+        : "${MYBEAST_ERRORS_KEY:=$(config_value "$file" MYBEAST_ERRORS_KEY)}"
+    fi
+    [ -n "${MYBEAST_ERRORS_URL:-}" ] || MYBEAST_ERRORS_URL=$DEFAULT_URL
+
+    [ -n "${MYBEAST_ERRORS_KEY:-}" ] || die "MYBEAST_ERRORS_KEY is not set (an agent key: the project's Settings → Keys in Errors), nor in $CONFIG_HINT"
+    case $MYBEAST_ERRORS_URL in
+        https://* | http://localhost* | http://127.0.0.1* | http://*.localhost* | http://*.test*) ;;
+        *) die "MYBEAST_ERRORS_URL must be https:// (plain http only for localhost, *.localhost and *.test)" ;;
+    esac
+    [[ $MYBEAST_ERRORS_KEY =~ ^(ak|sk)_[A-Za-z0-9]+\.[A-Za-z0-9_-]+$ ]] || die "MYBEAST_ERRORS_KEY does not look like an agent key or a server secret (ak_….… or sk_….…)"
+    command -v curl >/dev/null 2>&1 || die "curl is needed"
+
+    URL=${MYBEAST_ERRORS_URL%/}
+    KEY=$MYBEAST_ERRORS_KEY
+    WORK=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/mybeast-errors.XXXXXX")
+}
+
+# ------------------------------------------------------------------------------------------------------- the API
+
+# api METHOD PATH OUT [CURL ARGS...] → the HTTP status on stdout (000: no answer); the body in OUT.
+# The service is asked for JSON with --json, and for plain text otherwise.
+api() {
+    local method=$1 path=$2 out=$3 code accept='text/plain'
+    shift 3
+    [ "$JSON" = 0 ] || accept='application/json'
+    code=$(printf 'header = "Authorization: Bearer %s"\n' "$KEY" |
+        curl --silent --show-error --proto '=https,http' --max-time 60 --connect-timeout 10 --config - \
+            --header "Accept: $accept" --header "User-Agent: $SELF/$VERSION" \
+            --request "$method" --output "$out" --write-out '%{http_code}' \
+            ${1+"$@"} "$URL$path" 2>>"$WORK/curl.log") || true
+    printf '%s' "${code:-000}"
+}
+
+# A value for a query string or a path, every byte that is not plainly safe as %XX.
+encoded() {
+    local LC_ALL=C text=$1 out='' i char
+    for ((i = 0; i < ${#text}; i++)); do
+        char=${text:i:1}
+        case $char in
+            [A-Za-z0-9._~-]) out+=$char ;;
+            *) out+=$(printf '%%%02X' "'$char") ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+# A string as JSON, in quotes: \ and " and the control characters escaped; everything else as it is (UTF-8 too).
+json_string() {
+    local LC_ALL=C s=$1 out='' i char n bs='\' q='"'
+    s=${s//"$bs"/$bs$bs}
+    s=${s//"$q"/$bs$q}
+    s=${s//$'\n'/${bs}n}
+    s=${s//$'\t'/${bs}t}
+    s=${s//$'\r'/${bs}r}
+    if [[ $s == *[[:cntrl:]]* ]]; then
+        for ((i = 0; i < ${#s}; i++)); do
+            char=${s:i:1}
+            if [[ $char == [[:cntrl:]] ]]; then
+                n=$(printf '%d' "'$char")
+                out+=$(printf '\\u%04x' "$n")
+            else
+                out+=$char
+            fi
+        done
+        s=$out
+    fi
+    printf '"%s"' "$s"
+}
+
+# What the service answered, fit to print: no control character but the line break and the tab.
+printable() { LC_ALL=C tr -d '\000-\010\013-\037\177' <"$1"; }
+
+# The service's word on a refusal, for the person: its own plain words, or the message of a JSON answer.
+said() { # $1 code, $2 file
+    local body message='' re='"message" *: *"(([^"\\]|\\.)*)"'
+    body=$(printable "$2" 2>/dev/null || true)
+    case $body in
+        '{'*) if [[ $body =~ $re ]]; then message=${BASH_REMATCH[1]//\\\//\/}; fi ;;
+        *) message=$body ;;
+    esac
+    case $1 in
+        000) printf 'could not reach %s (%s)' "$URL" "$(tail -1 "$WORK/curl.log" 2>/dev/null | sed 's/^curl: //')" ;;
+        401) printf 'the key was refused: revoked, mistyped, or not a key of the Errors at %s' "$URL" ;;
+        429) printf 'too many calls just now; try again in a minute' ;;
+        # A refusal the service worded for a person (no such issue, a key that only reads, an ended subscription).
+        402 | 403 | 404 | 422) if [ -n "$message" ]; then printf '%s' "$message"; else printf '%s answered %s' "$URL" "$1"; fi ;;
+        *) printf '%s answered %s%s' "$URL" "$1" "${message:+: $message}" ;;
+    esac
+}
+
+# call METHOD PATH [CURL ARGS...] → the answer in $WORK/answer, or the end of the command with 3.
+call() {
+    local code method=$1 path=$2
+    shift 2
+    code=$(api "$method" "$path" "$WORK/answer" ${1+"$@"})
+    [ "$code" = 200 ] || fail "$(said "$code" "$WORK/answer")"
+}
+
+# What came, to print: the JSON as it was, or the plain answer without its first line (that one is for this command).
+show_answer() {
+    if [ "$JSON" = 1 ]; then cat "$WORK/answer"; else printable "$WORK/answer" | sed 1d; fi
+}
+
+# The first line of the plain answer, if it starts with one of the words given.
+first_line() {
+    local line word
+    line=$(printable "$WORK/answer" | head -1)
+    for word in "$@"; do
+        case $line in "$word" | "$word "*) printf '%s' "$line"; return 0 ;; esac
+    done
+    fail "$URL answered something that is not what $SELF asked for"
+}
+
+# ---------------------------------------------------------------------------------------------- reading options
+
+# --name=value is --name value, for the options that take one.
+expand_args() {
+    local a
+    A=()
+    for a in "$@"; do
+        case $a in
+            --env=* | --tab=* | --search=* | --release=* | --new-in=* | --seen=* | --limit=* | --page=* | --hours=* | --minutes=* | --note=*)
+                A+=("${a%%=*}" "${a#*=}")
+                ;;
+            *) A+=("$a") ;;
+        esac
+    done
+}
+
+value() { # $1 option, $2 count of words left: an option's value must follow
+    [ "$2" -ge 2 ] || wrong "$1 needs a value"
+}
+
+number() { # $1 option, $2 value, $3 low, $4 high
+    { [[ $2 =~ ^[0-9]{1,5}$ ]] && [ "$2" -ge "$3" ] && [ "$2" -le "$4" ]; } || wrong "$1 is a number from $3 to $4"
+}
+
+is_uuid() { [[ $1 =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]; }
+is_reference() { [[ $1 =~ ^[0-9A-Fa-f]{8}$ ]]; }
+
+issue_id() { # $1 command, $2 the word given
+    [ -n "$2" ] || wrong "$1 needs an issue's id"
+    is_uuid "$2" || wrong "$2 is no issue id (a UUID)"
+}
+
+# ------------------------------------------------------------------------------------------------- the commands
+
+status() {
+    local line project key
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -h | --help) help_for status; exit 0 ;;
+            *) wrong "status does not take $1" ;;
+        esac
+    done
+    settings
+    call GET /api/v1/me
+    line=$(first_line connected)
+    # shellcheck disable=SC2086
+    set -- $line
+    project=${2:-}
+    key=${3:-}
+    printf 'Connected to %s with %s.\n' "$project" "$([ "$key" = agent ] && printf 'an agent key' || printf 'a server secret: it reads, and asks the gate')"
+    show_answer
+}
+
+issues() {
+    local query='' env='' tab='' search='' release='' introduced='' seen='' limit='' page='' line shown total more
+    expand_args "$@"
+    set -- ${A[@]+"${A[@]}"}
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --env) value "$1" $#; env=$2; shift 2 ;;
+            --tab) value "$1" $#; tab=$2; shift 2 ;;
+            --search) value "$1" $#; search=$2; shift 2 ;;
+            --release) value "$1" $#; release=$2; shift 2 ;;
+            --new-in) value "$1" $#; introduced=$2; shift 2 ;;
+            --seen) value "$1" $#; seen=$2; shift 2 ;;
+            --limit) value "$1" $#; number "$1" "$2" 1 100; limit=$2; shift 2 ;;
+            --page) value "$1" $#; number "$1" "$2" 1 99999; page=$2; shift 2 ;;
+            --json) JSON=1; shift ;;
+            -h | --help) help_for issues; exit 0 ;;
+            *) wrong "issues does not take $1" ;;
+        esac
+    done
+    case $tab in
+        '' | inbox | new | regressed | snoozed | resolved | ignored | all) ;;
+        *) wrong "--tab is inbox, new, regressed, snoozed, resolved, ignored or all" ;;
+    esac
+    case $seen in
+        '' | 1h | 24h | 7d | 30d) ;;
+        *) wrong "--seen is 1h, 24h, 7d or 30d" ;;
+    esac
+    [ -z "$env" ] || query="$query&environment=$(encoded "$env")"
+    [ -z "$tab" ] || query="$query&tab=$tab"
+    [ -z "$search" ] || query="$query&q=$(encoded "$search")"
+    [ -z "$release" ] || query="$query&release=$(encoded "$release")"
+    [ -z "$introduced" ] || query="$query&introduced=$(encoded "$introduced")"
+    [ -z "$seen" ] || query="$query&seen=$seen"
+    [ -z "$limit" ] || query="$query&limit=$limit"
+    [ -z "$page" ] || query="$query&page=$page"
+
+    settings
+    call GET "/api/v1/issues${query:+?${query#&}}"
+    if [ "$JSON" = 1 ]; then
+        show_answer
+        return 0
+    fi
+    line=$(first_line issues)
+    # shellcheck disable=SC2086
+    set -- $line
+    shown=${2:-0}
+    total=${3:-0}
+    more=${4:-no}
+    if [ "$shown" = 0 ]; then
+        printf 'No issues here.\n'
+    else
+        show_answer
+    fi
+    if [ "$more" = yes ]; then
+        say "$shown of $total shown: more with --page $((${page:-1} + 1))"
+    fi
+}
+
+show() {
+    local id=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --json) JSON=1; shift ;;
+            -h | --help) help_for show; exit 0 ;;
+            -*) wrong "show does not take $1" ;;
+            *) [ -z "$id" ] || wrong "show takes one issue"; id=$1; shift ;;
+        esac
+    done
+    [ -n "$id" ] || wrong "show needs an issue's id or an event's reference"
+    is_uuid "$id" || is_reference "$id" || wrong "$id is no issue id (a UUID) and no event reference (8 hex)"
+    settings
+    call GET "/api/v1/issues/$id"
+    [ "$JSON" = 1 ] || first_line issue >/dev/null
+    show_answer
+}
+
+# Sends a triage call with a JSON body (or none) and prints what the service says.
+triage() { # $1 path, $2 first word of the answer, $3 body or ''
+    local line
+    settings
+    if [ -n "$3" ]; then
+        call POST "$1" --header 'Content-Type: application/json' --data-binary "$3"
+    else
+        call POST "$1"
+    fi
+    line=$(first_line "$2")
+    if [ "$(printable "$WORK/answer" | wc -l | tr -d ' ')" -gt 1 ]; then
+        show_answer
+    else
+        printf '%s\n' "$line"
+    fi
+}
+
+resolve() {
+    local id='' note='' have_note=0 body=''
+    expand_args "$@"
+    set -- ${A[@]+"${A[@]}"}
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --note) value "$1" $#; note=$2; have_note=1; shift 2 ;;
+            -h | --help) help_for resolve; exit 0 ;;
+            -*) wrong "resolve does not take $1" ;;
+            *) [ -z "$id" ] || wrong "resolve takes one issue"; id=$1; shift ;;
+        esac
+    done
+    issue_id resolve "$id"
+    if [ "$have_note" = 1 ]; then
+        [ -n "$note" ] || wrong "--note needs some text"
+        [ ${#note} -le 2000 ] || wrong "a note is up to 2000 characters"
+        body="{\"note\":$(json_string "$note")}"
+    fi
+    triage "/api/v1/issues/$id/resolve" resolved "$body"
+}
+
+reopen() {
+    local id=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -h | --help) help_for reopen; exit 0 ;;
+            -*) wrong "reopen does not take $1" ;;
+            *) [ -z "$id" ] || wrong "reopen takes one issue"; id=$1; shift ;;
+        esac
+    done
+    issue_id reopen "$id"
+    triage "/api/v1/issues/$id/reopen" reopened ''
+}
+
+snooze() {
+    local id='' hours=24
+    expand_args "$@"
+    set -- ${A[@]+"${A[@]}"}
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --hours) value "$1" $#; number "$1" "$2" 1 720; hours=$2; shift 2 ;;
+            -h | --help) help_for snooze; exit 0 ;;
+            -*) wrong "snooze does not take $1" ;;
+            *) [ -z "$id" ] || wrong "snooze takes one issue"; id=$1; shift ;;
+        esac
+    done
+    issue_id snooze "$id"
+    triage "/api/v1/issues/$id/snooze" snoozed "{\"hours\":$hours}"
+}
+
+note() {
+    local id='' text='' have=0 rest=0
+    while [ $# -gt 0 ]; do
+        if [ $rest = 0 ]; then
+            case $1 in
+                --) rest=1; shift; continue ;;
+                -h | --help) help_for note; exit 0 ;;
+                -?*) wrong "note does not take $1" ;;
+            esac
+        fi
+        if [ -z "$id" ]; then
+            id=$1
+        elif [ $have = 0 ]; then
+            text=$1
+            have=1
+        else
+            wrong "note takes an issue and one text: put the text in quotes"
+        fi
+        shift
+    done
+    issue_id note "$id"
+    { [ $have = 1 ] && [ -n "$text" ]; } || wrong "note needs the text, in quotes"
+    [ ${#text} -le 2000 ] || wrong "a note is up to 2000 characters"
+    triage "/api/v1/issues/$id/notes" noted "{\"text\":$(json_string "$text")}"
+}
+
+gate() {
+    local release='' env='' minutes='' wait=0 query path code line verdict left=0 fails=0 every unheard_for body
+    local unheard_since=-1 said_at=-1000 now re_v='"verdict" *: *"([a-z]+)"' re_l='"seconds_left" *: *([0-9]+)'
+    expand_args "$@"
+    set -- ${A[@]+"${A[@]}"}
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --release) value "$1" $#; release=$2; shift 2 ;;
+            --env) value "$1" $#; env=$2; shift 2 ;;
+            --minutes) value "$1" $#; number "$1" "$2" 5 720; minutes=$2; shift 2 ;;
+            --wait) wait=1; shift ;;
+            --json) JSON=1; shift ;;
+            -h | --help) help_for gate; exit 0 ;;
+            *) wrong "gate does not take $1" ;;
+        esac
+    done
+    [ -n "$release" ] || wrong "gate needs --release VERSION"
+    every=${MYBEAST_ERRORS_GATE_EVERY:-30}
+    unheard_for=${MYBEAST_ERRORS_GATE_UNHEARD:-600}
+    [[ $every =~ ^[0-9]{1,5}$ ]] || die "MYBEAST_ERRORS_GATE_EVERY is a number of seconds"
+    [[ $unheard_for =~ ^[0-9]{1,6}$ ]] || die "MYBEAST_ERRORS_GATE_UNHEARD is a number of seconds"
+
+    query=''
+    [ -z "$env" ] || query="$query&environment=$(encoded "$env")"
+    [ -z "$minutes" ] || query="$query&minutes=$minutes"
+    path="/api/v1/releases/$(encoded "$release")/health${query:+?${query#&}}"
+    settings
+
+    while :; do
+        code=$(api GET "$path" "$WORK/answer")
+        case $code in
+            000 | 502 | 503 | 504)
+                if [ $wait = 1 ]; then
+                    fails=$((fails + 1))
+                    [ $fails -lt 5 ] || fail "$(said "$code" "$WORK/answer") (tried $fails times in a row)"
+                    say "$(said "$code" "$WORK/answer"): asking again ($fails of 5)"
+                    sleep "$every"
+                    continue
+                fi
+                ;;
+        esac
+        fails=0
+        [ "$code" = 200 ] || fail "$(said "$code" "$WORK/answer")"
+
+        verdict=''
+        if [ "$JSON" = 1 ]; then
+            body=$(cat "$WORK/answer")
+            if [[ $body =~ $re_v ]]; then verdict=${BASH_REMATCH[1]}; fi
+            if [[ $body =~ $re_l ]]; then left=${BASH_REMATCH[1]}; fi
+        else
+            line=$(first_line health)
+            # shellcheck disable=SC2086
+            set -- $line
+            verdict=${2:-}
+            left=${3:-0}
+        fi
+
+        case $verdict in
+            clean) show_answer; return 0 ;;
+            broken) show_answer; exit 1 ;;
+            early | unheard) ;;
+            *) fail "$URL answered a verdict this command does not know: ${verdict:-none}" ;;
+        esac
+
+        if [ $wait = 0 ]; then
+            show_answer
+            exit 4
+        fi
+
+        now=$SECONDS
+        if [ "$verdict" = unheard ]; then
+            [ $unheard_since -ge 0 ] || unheard_since=$now
+            if [ $((now - unheard_since)) -ge "$unheard_for" ]; then
+                show_answer
+                say "nothing was heard from $release in $unheard_for seconds: not waiting longer"
+                exit 4
+            fi
+            if [ $((now - said_at)) -ge 60 ]; then
+                say "nothing heard from $release yet: waiting for it ($((unheard_for / 60)) minutes at most)"
+                said_at=$now
+            fi
+        else
+            unheard_since=-1
+            if [ $((now - said_at)) -ge 60 ]; then
+                say "$release is clean so far: $(((left + 59) / 60)) more minutes to watch"
+                said_at=$now
+            fi
+        fi
+        sleep "$every"
+    done
+}
+
+MODE=${1:-}
+case $MODE in
+    status) shift; status "$@" ;;
+    issues) shift; issues "$@" ;;
+    show) shift; show "$@" ;;
+    resolve) shift; resolve "$@" ;;
+    reopen) shift; reopen "$@" ;;
+    snooze) shift; snooze "$@" ;;
+    note) shift; note "$@" ;;
+    gate) shift; gate "$@" ;;
+    -h | --help | help | '') usage ;;
+    -v | --version) printf '%s %s\n' "$SELF" "$VERSION" ;;
+    *) wrong "unknown command $MODE" ;;
+esac

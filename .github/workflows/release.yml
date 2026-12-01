@@ -1,4 +1,4 @@
-# A tag v<version> makes the GitHub release: the three commands as files, and SHA256SUMS to check them against.
+# A tag v<version> makes the GitHub release: the commands as files, and SHA256SUMS to check them against.
 name: Release
 
 on:
@@ -31,7 +31,7 @@ jobs:
       - name: The files and their sums
         run: |
           mkdir dist
-          cp deploy/mybeast-deploy secrets/mybeast-secrets translations/mybeast-translations vulnerabilities/mybeast-vulnerabilities dist/
+          cp deploy/mybeast-deploy errors/mybeast-errors secrets/mybeast-secrets translations/mybeast-translations vulnerabilities/mybeast-vulnerabilities dist/
           chmod 755 dist/mybeast-*
           (cd dist && sha256sum mybeast-* > SHA256SUMS && cat SHA256SUMS)
       - name: The release
