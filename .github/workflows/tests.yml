@@ -18,7 +18,7 @@ jobs:
         # macOS runs the commands under its own bash 3.2, the oldest they must work with.
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
