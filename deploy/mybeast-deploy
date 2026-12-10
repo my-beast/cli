@@ -699,8 +699,11 @@ guarded() { # $1 the seconds it is given, $2 the file its output is added to, $3
     rm -f "$WORK/halt" "$WORK/late"
     trap 'nudged=1; STOPPED=1; : >"$WORK/halt"' INT TERM HUP
     # Monitor mode for this one start: the command leads a process group, so all it started can be stopped with it.
+    # A few starts in 10,000 make macOS's bash 3.2 say "child setpgid (…): Operation not permitted", in the child
+    # and before the command's own redirections, so on this script's output: what the start says goes nowhere. The
+    # errors' file is opened first, so a failure to open the output's file is still said, in it.
     set -m 2>/dev/null || true
-    env -u MYBEAST_DEPLOYS_KEY -u MYBEAST_DEPLOYS_JOB_KEY "$@" </dev/null >>"$out" 2>>"$err" &
+    { env -u MYBEAST_DEPLOYS_KEY -u MYBEAST_DEPLOYS_JOB_KEY "$@" 2>>"$err" </dev/null >>"$out" & } 2>/dev/null
     CHILD=$!
     set +m
     watch "$CHILD" "$seconds" </dev/null >/dev/null 2>&1 &
