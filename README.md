@@ -1,7 +1,8 @@
 # My Beast CLI
 
 Five commands for the machines that build, deploy and run your apps, one bash file each. They need bash 3.2 or newer
-(macOS's own) and curl, nothing else, and never put a key on a command line, where other users' `ps` would see it.
+(macOS's own) and curl, nothing else (and docker, for an image `mybeast-vulnerabilities` reads), and never put a key on
+a command line, where other users' `ps` would see it.
 
 | Command | Product | Does |
 |---|---|---|
@@ -9,7 +10,7 @@ Five commands for the machines that build, deploy and run your apps, one bash fi
 | [`mybeast-errors`](errors/README.md) | [Errors](https://services.my-beast.com/errors) | Reads a project's issues and triages them (resolve, reopen, snooze, note); says a release is live with the packages it runs; asks whether a release is clean, and holds a deploy until it is |
 | [`mybeast-secrets`](secrets/README.md) | [Secrets](https://services.my-beast.com/secrets) | Writes one environment's variables to a `.env`, or runs a command with them and writes nothing |
 | [`mybeast-translations`](translations/README.md) | [Translations](https://services.my-beast.com/translations) | Sends an app's language files as they are, and writes the reviewed words back into them; fails CI while a language misses keys |
-| [`mybeast-vulnerabilities`](vulnerabilities/README.md) | [Vulnerabilities](https://services.my-beast.com/vulnerabilities) | Pushes the packages an app runs (its lock files), and fails CI while a hole that bad is open |
+| [`mybeast-vulnerabilities`](vulnerabilities/README.md) | [Vulnerabilities](https://services.my-beast.com/vulnerabilities) | Pushes the packages an app runs - its lock files, and its Alpine images' system packages with their PHP and Node.js -, and fails CI while a hole that bad is open |
 
 ## Install
 

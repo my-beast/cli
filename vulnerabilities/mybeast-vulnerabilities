@@ -1,25 +1,31 @@
 #!/usr/bin/env bash
-# mybeast-vulnerabilities - an app's lock files sent to My Beast Vulnerabilities from its deploy script or CI: what it
-# runs in an environment, matched there against the public advisories; what is open comes back.
+# mybeast-vulnerabilities - an app's lock files and its images' system packages sent to My Beast Vulnerabilities from
+# its deploy script or CI: what it runs in an environment, matched there against the public advisories; what is open
+# comes back.
 #
-#   mybeast-vulnerabilities push --app APP --env ENV [--lock FILE]... [--commit SHA] [--fail-on SEVERITY]
+#   mybeast-vulnerabilities push --app APP --env ENV [--lock FILE]... [--image NAME=IMAGE]... [--commit SHA] [--fail-on SEVERITY]
 #   mybeast-vulnerabilities status --app APP --env ENV [--fail-on SEVERITY]
 #
 # Reads MYBEAST_VULNERABILITIES_URL (e.g. https://services.my-beast.com/vulnerabilities) and
 # MYBEAST_VULNERABILITIES_SECRET (sk_….…, the project's Settings → Keys, or the one id put in Secrets), from the
-# environment or from ~/.config/mybeast/vulnerabilities.env. Bash and curl, nothing else; bash 3.2 (macOS) and up.
-# The secret goes to curl on its standard input, never on its command line.
+# environment or from ~/.config/mybeast/vulnerabilities.env. Bash and curl, nothing else; bash 3.2 (macOS) and up -
+# and docker for an image read from the machine's own images. The secret goes to curl on its standard input, never on
+# its command line.
 #
 # The service reads the files and keeps only each package's name, version, licence and whether it is direct or for
-# development - never the files. Exit codes: 0 sent (nothing open at --fail-on or worse), 1 something open at
-# --fail-on or worse, 2 its own refusals (a bad option, no lock file, no settings), 3 the service did not take it.
+# development - never the files. Of an image it is sent apk's database and /etc/os-release, copied out of the local
+# image without running it (docker create and docker cp; never a pull), and its PHP_VERSION and NODE_VERSION - none of
+# its other settings, which may hold secrets. Exit codes: 0 sent (nothing open at --fail-on or worse), 1 something
+# open at --fail-on or worse, 2 its own refusals (a bad option, no lock file, an image it cannot read, no settings),
+# 3 the service did not take it.
 
 set -euo pipefail
 
-VERSION=1
+VERSION=2
 SELF=${0##*/}
 CONFIG_HINT='~/.config/mybeast/vulnerabilities.env'
 WORK=
+CONTAINER=
 
 say() { printf '%s: %s\n' "$SELF" "$*" >&2; }
 die() {
@@ -29,12 +35,16 @@ die() {
 
 usage() {
     cat <<EOF
-$SELF $VERSION - send an app's lock files to My Beast Vulnerabilities and see what is open
+$SELF $VERSION - send an app's lock files and images to My Beast Vulnerabilities and see what is open
 
-  $SELF push --app APP --env ENV [--lock FILE]... [--commit SHA] [--fail-on SEVERITY]
+  $SELF push --app APP --env ENV [--lock FILE]... [--image NAME=IMAGE]... [--commit SHA] [--fail-on SEVERITY]
       Sends composer.lock (with the composer.json beside it) and package-lock.json - the ones in this folder, or
-      each --lock given (e.g. --lock backend/composer.lock --lock frontend/package-lock.json) - with the commit.
-      What runs in ENV is then what they say; it prints what is open there.
+      each --lock given (e.g. --lock backend/composer.lock --lock frontend/package-lock.json) - with the commit,
+      and each image's system packages (Alpine's): --image web=registry.example.com/shop/web:1.4.0 copies its
+      /lib/apk/db/installed and /etc/os-release out of the image here without running it (docker create, docker
+      cp, docker rm; it never pulls) and reads its PHP_VERSION and NODE_VERSION, no other setting.
+      --image web=FOLDER reads them saved there instead: installed, os-release, and an env file with those two
+      lines. What runs in ENV is then what they all say; it prints what is open there.
 
   $SELF status --app APP --env ENV [--fail-on SEVERITY]
       What is open there since the last push, without pushing.
@@ -46,7 +56,17 @@ exported or in ${CONFIG_HINT}. Ends with 0, 1 (--fail-on), 2 (its own refusals) 
 EOF
 }
 
+# The container made to read an image goes, with the volumes docker made for it (an image's VOLUME is filled from the
+# image when the container is made, and stays after it without --volumes).
+remove_container() {
+    [ -n "$CONTAINER" ] || return 0
+    docker rm --force --volumes "$CONTAINER" >/dev/null 2>&1 ||
+        say "note: docker could not remove the container $CONTAINER made to read an image: docker rm --force --volumes $CONTAINER"
+    CONTAINER=
+}
+
 cleanup() {
+    remove_container
     if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
 }
 trap cleanup EXIT
@@ -142,16 +162,17 @@ said() { # $1 code, $2 file
     case $1 in
         000) printf 'could not reach %s (%s)' "$URL" "$(tail -1 "$WORK/curl.log" 2>/dev/null | sed 's/^curl: //')" ;;
         401) printf 'the secret was refused: revoked, mistyped, or not a Vulnerabilities key of %s' "$URL" ;;
-        413) printf 'a lock file is larger than %s takes' "$URL" ;;
+        413) printf "a lock file or an image's package list is larger than %s takes" "$URL" ;;
         *) printf '%s answered %s%s' "$URL" "$1" "${message:+: $message}" ;;
     esac
 }
 
 # ------------------------------------------------------------------------------------------------- what it sends
 
-parse() { # → APP ENVIRONMENT LOCKS COMMIT FAIL_ON
+parse() { # → APP ENVIRONMENT LOCKS IMAGES COMMIT FAIL_ON
     APP='' ENVIRONMENT='' COMMIT='' FAIL_ON=''
     LOCKS=()
+    IMAGES=()
     while [ $# -gt 0 ]; do
         case $1 in
             --app) [ $# -ge 2 ] || die "--app needs a name"; APP=$2; shift 2 ;;
@@ -160,6 +181,8 @@ parse() { # → APP ENVIRONMENT LOCKS COMMIT FAIL_ON
             --env=*) ENVIRONMENT=${1#--env=}; shift ;;
             --lock) [ $# -ge 2 ] || die "--lock needs a file"; LOCKS+=("$2"); shift 2 ;;
             --lock=*) LOCKS+=("${1#--lock=}"); shift ;;
+            --image) [ $# -ge 2 ] || die "--image needs NAME=IMAGE (e.g. --image web=registry.example.com/shop/web:1.4.0)"; IMAGES+=("$2"); shift 2 ;;
+            --image=*) IMAGES+=("${1#--image=}"); shift ;;
             --commit) [ $# -ge 2 ] || die "--commit needs a commit"; COMMIT=$2; shift 2 ;;
             --commit=*) COMMIT=${1#--commit=}; shift ;;
             --fail-on) [ $# -ge 2 ] || die "--fail-on needs a severity"; FAIL_ON=$2; shift 2 ;;
@@ -181,19 +204,29 @@ parse() { # → APP ENVIRONMENT LOCKS COMMIT FAIL_ON
     if [ "$MODE" = status ] && [ ${#LOCKS[@]} -gt 0 ]; then
         die "status sends nothing: --lock is for push"
     fi
+    if [ "$MODE" = status ] && [ ${#IMAGES[@]} -gt 0 ]; then
+        die "status sends nothing: --image is for push"
+    fi
+    [ ${#IMAGES[@]} -le 10 ] || die "--image: at most 10 images in a push"
 }
 
-# The lock files to send: the ones named, else the ones in this folder. Each is copied into the work folder under a
-# plain name, so no path is ever read by curl's own -F syntax.
+# The lock files to send: the ones named, else the ones in this folder (none, when images are named). Each is copied
+# into the work folder under a plain name, so no path is ever read by curl's own -F syntax. Then the images.
 gather() {
-    local lock i=0 n=0 base dir manifest
     FORM=()
+    IMAGE_NAMES=()
     if [ ${#LOCKS[@]} -eq 0 ]; then
         [ ! -f composer.lock ] || LOCKS+=(composer.lock)
         [ ! -f package-lock.json ] || LOCKS+=(package-lock.json)
-        [ ${#LOCKS[@]} -gt 0 ] || die "no composer.lock or package-lock.json here ($(pwd)): run it from the app's folder, or name them with --lock"
+        [ ${#LOCKS[@]} -gt 0 ] || [ ${#IMAGES[@]} -gt 0 ] ||
+            die "no composer.lock or package-lock.json here ($(pwd)): run it from the app's folder, name them with --lock, or name its images with --image"
     fi
+    [ ${#LOCKS[@]} -eq 0 ] || lock_files
+    [ ${#IMAGES[@]} -eq 0 ] || images
+}
 
+lock_files() {
+    local lock i=0 n=0 base dir manifest
     for lock in "${LOCKS[@]}"; do
         [ -f "$lock" ] || die "--lock $lock: no such file"
         [ -r "$lock" ] || die "--lock $lock: cannot be read"
@@ -224,6 +257,143 @@ gather() {
     done
 }
 
+# The images (--image NAME=IMAGE, or NAME=FOLDER where a folder of that path is): of each, apk's database and its
+# os-release, and the PHP and Node.js it was built with. A push is the whole picture, so an image that cannot be read
+# stops the push: sent without it, its holes would read as fixed.
+images() {
+    local spec name what i=0 seen=' '
+    for spec in "${IMAGES[@]}"; do
+        case $spec in
+            ?*=?*) name=${spec%%=*} what=${spec#*=} ;;
+            *) die "--image $spec: NAME=IMAGE or NAME=FOLDER (e.g. --image web=registry.example.com/shop/web:1.4.0)" ;;
+        esac
+        [[ $name =~ ^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?$ ]] || die "--image $spec: a name of lower-case letters, digits and inner . _ - (e.g. web)"
+        case $seen in *" $name "*) die "--image $name: named twice" ;; esac
+        seen="$seen$name "
+        # A folder holds an image's files; a folder of that name without them, where docker has such an image, is not one.
+        if [ -d "$what" ] && { [ -e "$what/installed" ] || [ -e "$what/os-release" ] || ! image_here "$what"; }; then
+            saved_image "$i" "$name" "${what%/}"
+        else
+            local_image "$i" "$name" "$what"
+        fi
+        IMAGE_NAMES+=("$name")
+        i=$((i + 1))
+    done
+}
+
+# An image of this machine's, read without running anything in it: a container made of it and never started, the
+# two files copied out (-L: Alpine's /etc/os-release is a link), the container removed. Its settings are read for two
+# names alone; every other one stays here.
+local_image() { # $1 index, $2 name, $3 the image
+    local i=$1 name=$2 ref=$3 digest
+    command -v docker >/dev/null 2>&1 || die "--image $name=$ref: docker is needed to read an image (or a folder with its files saved: see $SELF --help)"
+    [[ $ref =~ ^[^[:space:]-][^[:space:]]{0,254}$ ]] || die "--image $name=$ref: not an image reference"
+    if ! docker image inspect --format '{{.Id}}' "$ref" >/dev/null 2>>"$WORK/docker.log"; then
+        case $(tail -1 "$WORK/docker.log") in
+            *'No such image'* | *'no such image'* | *'image not known'*) die "--image $name=$ref: no such image here - build or pull it first ($SELF never pulls)" ;;
+            *) die "--image $name=$ref: docker could not read it ($(tail -1 "$WORK/docker.log"))" ;;
+        esac
+    fi
+    { docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$ref" 2>>"$WORK/docker.log" | grep -E '^(PHP|NODE)_VERSION=' >"$WORK/image-$i-env"; } || true
+    digest=$(registry_digest "$ref")
+    CONTAINER=$(docker create --pull=never --label mybeast-vulnerabilities=read "$ref" /bin/true 2>>"$WORK/docker.log") ||
+        die "--image $name=$ref: docker could not make a container of it ($(tail -1 "$WORK/docker.log"))"
+    docker cp -L "$CONTAINER:/etc/os-release" "$WORK/image-$i-os-release" 2>>"$WORK/docker.log" ||
+        die "--image $name=$ref: no /etc/os-release in it, which says its system"
+    alpine "$name=$ref" "$name" "$WORK/image-$i-os-release"
+    docker cp -L "$CONTAINER:/lib/apk/db/installed" "$WORK/image-$i-installed" 2>>"$WORK/docker.log" ||
+        docker cp -L "$CONTAINER:/usr/lib/apk/db/installed" "$WORK/image-$i-installed" 2>>"$WORK/docker.log" ||
+        die "--image $name=$ref: no /lib/apk/db/installed in it - its build took apk's database out. Keep that file in the image: without it nothing tells what it runs"
+    remove_container
+    image_form "$i" "$name" "$ref" "$digest" "$WORK/image-$i-env"
+}
+
+image_here() { # $1 what may be an image: docker has an image of that reference here (never asked of an option)
+    [[ $1 =~ ^[^[:space:]-][^[:space:]]{0,254}$ ]] && command -v docker >/dev/null 2>&1 &&
+        docker image inspect --format '{{.Id}}' "$1" >/dev/null 2>&1
+}
+
+# The digest a registry knows the image by, for its page. $1 the image → sha256:… or nothing: the digest its reference
+# names, else the one of its own repository among those it was pushed to or pulled from (RepoDigests: one image may be
+# pushed to several), else the only one it has. An image built here and never pushed has none.
+registry_digest() {
+    local ref=$1 repo want line digest seen=' ' count=0 only=''
+    case $ref in
+        *@sha256:*) printf '%s' "${ref##*@}"; return 0 ;;
+    esac
+    repo=$ref
+    case ${repo##*/} in *:*) repo=${repo%:*} ;; esac
+    want=$(canonical "$repo")
+    while IFS= read -r line; do
+        case $line in *@sha256:*) ;; *) continue ;; esac
+        digest=${line##*@}
+        if [ "$(canonical "${line%@*}")" = "$want" ]; then printf '%s' "$digest"; return 0; fi
+        case $seen in *" $digest "*) ;; *) seen="$seen$digest " count=$((count + 1)) only=$digest ;; esac
+    done < <(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2>>"$WORK/docker.log" || true)
+    if [ "$count" -eq 1 ]; then printf '%s' "$only"; fi
+}
+
+# $1 a repository as written → as docker reads it: nginx is docker.io/library/nginx, shop/web docker.io/shop/web,
+# index.docker.io docker.io; a first part with a dot, a colon or a capital, or localhost, is a registry.
+canonical() {
+    local name=$1 domain rest
+    case $name in
+        */*) domain=${name%%/*} rest=${name#*/} ;;
+        *) domain='' rest=$name ;;
+    esac
+    case $domain in
+        *.* | *:* | localhost | *[[:upper:]]*) ;;
+        *) domain=docker.io rest=$name ;;
+    esac
+    if [ "$domain" = index.docker.io ]; then domain=docker.io; fi
+    if [ "$domain" = docker.io ]; then
+        case $rest in */*) ;; *) rest=library/$rest ;; esac
+    fi
+    printf '%s/%s' "$domain" "$rest"
+}
+
+# An image's files saved in a folder (where docker is not): installed (its /lib/apk/db/installed), os-release (its
+# /etc/os-release), and maybe env, of which PHP_VERSION and NODE_VERSION alone are read.
+saved_image() { # $1 index, $2 name, $3 the folder
+    local i=$1 name=$2 dir=$3
+    [ -f "$dir/installed" ] || die "--image $name=$dir: no file installed there (the image's /lib/apk/db/installed)"
+    [ -f "$dir/os-release" ] || die "--image $name=$dir: no file os-release there (the image's /etc/os-release)"
+    cp "$dir/os-release" "$WORK/image-$i-os-release"
+    alpine "$name=$dir" "$name" "$WORK/image-$i-os-release"
+    cp "$dir/installed" "$WORK/image-$i-installed"
+    image_form "$i" "$name" '' '' "$dir/env"
+}
+
+# Only Alpine's images are read yet: said here, before anything is sent, as the service would say it.
+alpine() { # $1 what was named, $2 the name, $3 its os-release
+    local id what
+    id=$(config_value "$3" ID | tr '[:upper:]' '[:lower:]')
+    [ "$id" != alpine ] || return 0
+    what=$(config_value "$3" PRETTY_NAME)
+    [ -n "$what" ] || what=$(config_value "$3" NAME)
+    [ -n "$what" ] || what=${id:-a system its /etc/os-release does not name}
+    die "--image $1: $2 runs $what: only Alpine's images are read yet"
+}
+
+image_form() { # $1 index, $2 name, $3 reference, $4 digest, $5 a file of its settings (maybe none)
+    local php='' node=''
+    FORM+=(--form-string "image[$1][name]=$2")
+    [ -z "$3" ] || FORM+=(--form-string "image[$1][ref]=$3")
+    if [[ $4 =~ ^sha256:[0-9a-f]{64}$ ]]; then FORM+=(--form-string "image[$1][digest]=$4"); fi
+    FORM+=(--form "image[$1][installed]=@$WORK/image-$1-installed;filename=installed;type=text/plain")
+    FORM+=(--form "image[$1][os_release]=@$WORK/image-$1-os-release;filename=os-release;type=text/plain")
+    if [ -f "$5" ]; then
+        php=$(config_value "$5" PHP_VERSION)
+        node=$(config_value "$5" NODE_VERSION)
+    fi
+    if [ -n "$php" ]; then
+        if [[ $php =~ ^[0-9][0-9A-Za-z.+-]{0,31}$ ]]; then FORM+=(--form-string "image[$1][php]=$php"); else say "note: $2's PHP_VERSION is no version ($php): not sent"; fi
+    fi
+    if [ -n "$node" ]; then
+        if [[ $node =~ ^v?[0-9][0-9A-Za-z.+-]{0,31}$ ]]; then FORM+=(--form-string "image[$1][node]=$node"); else say "note: $2's NODE_VERSION is no version ($node): not sent"; fi
+    fi
+}
+
 # The commit and branch, as git says - or the CI's own variables when there is no checkout.
 facts() {
     BRANCH=''
@@ -240,7 +410,25 @@ facts() {
 
 # ------------------------------------------------------------------------------------------------- what comes back
 
-# Prints what is open, and ends as --fail-on says.
+# "2 lock files", "image web", "1 lock file and images web and worker".
+sources() {
+    local locks='' images=''
+    [ ${#LOCKS[@]} -eq 0 ] || locks="${#LOCKS[@]} lock file$([ ${#LOCKS[@]} = 1 ] || printf s)"
+    [ ${#IMAGE_NAMES[@]} -eq 0 ] || images="image$([ ${#IMAGE_NAMES[@]} = 1 ] || printf s) $(listed "${IMAGE_NAMES[@]}")"
+    printf '%s%s%s' "$locks" "${locks:+${images:+ and }}" "$images"
+}
+
+listed() { # "web", "web and worker", "api, web and worker"
+    local out='' word i=1
+    for word in "$@"; do
+        if [ $i = 1 ]; then out=$word; elif [ $i = $# ]; then out="$out and $word"; else out="$out, $word"; fi
+        i=$((i + 1))
+    done
+    printf '%s' "$out"
+}
+
+# Prints what is open - and what else the service says, an image's PHP or Node.js behind its releases too -, and
+# ends as --fail-on says.
 report() { # $1 the answer's file, $2 what was done ("pushed" or "")
     local file=$1 total=0 parts='' severity count lines blocking=0
     for severity in critical high medium low unrated; do
@@ -251,7 +439,7 @@ report() { # $1 the answer's file, $2 what was done ("pushed" or "")
     done
 
     if [ "$2" = pushed ]; then
-        printf '%s · %s: %s packages from %s; ' "$APP" "$ENVIRONMENT" "$(json packages "$file")" "${COMMIT:0:7}${COMMIT:+, }${#LOCKS[@]} lock file$([ ${#LOCKS[@]} = 1 ] || printf s)"
+        printf '%s · %s: %s packages from %s; ' "$APP" "$ENVIRONMENT" "$(json packages "$file")" "${COMMIT:0:7}${COMMIT:+, }$(sources)"
         printf '%s new, %s fixed since the last push.\n' "$(json new "$file")" "$(json fixed "$file")"
     else
         printf '%s · %s: last pushed %s from %s, %s packages.\n' "$APP" "$ENVIRONMENT" "$(json pushed_at "$file")" "$(json commit "$file" | cut -c1-7)" "$(json packages "$file")"
@@ -261,9 +449,9 @@ report() { # $1 the answer's file, $2 what was done ("pushed" or "")
         printf 'Nothing open.\n'
     else
         printf '%s open: %s\n' "$total" "${parts#, }"
-        lines=$(json report "$file")
-        [ -z "$lines" ] || printf '%s\n' "$lines" | sed 's/^/  /'
     fi
+    lines=$(json report "$file")
+    [ -z "$lines" ] || printf '%s\n' "$lines" | sed 's/^/  /'
     printf '%s\n' "$(json url "$file")"
 
     case $FAIL_ON in

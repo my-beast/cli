@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `mybeast-vulnerabilities push --image NAME=IMAGE` (mybeast-vulnerabilities 2): an app's images go with its lock
+  files - up to 10, each named as the app calls it. Of an Alpine image on the machine it sends apk's database and
+  `/etc/os-release`, copied out without running it (`docker create --pull=never`, `docker cp`, the container and the
+  volumes docker made for it removed at once and on any exit; it never pulls), its registry digest (the reference's
+  own repository's), and its `PHP_VERSION` and `NODE_VERSION`, none of its other settings. `--image NAME=FOLDER` reads
+  the same from saved files where there is no docker (a folder that holds them, or any folder when no image has that
+  name). An image it cannot read stops the push (exit 2): its build must keep `/lib/apk/db/installed`. What it prints
+  names the images, and what the service says of an image's PHP or Node.js shows even when nothing is open. See
+  `vulnerabilities/README.md`.
 - `mybeast-errors`: read and triage a project's issues, and ask whether a release is clean. See `errors/README.md`.
 - `mybeast-errors release`: says a release is live in an environment, with the packages it runs - names and
   versions from `composer.lock` and the front end's `package-lock.json`, `pnpm-lock.yaml` or `yarn.lock` (Yarn 1 and

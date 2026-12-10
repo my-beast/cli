@@ -1,0 +1,99 @@
+#!/bin/sh
+# A stand-in for docker, for tests/run.sh: the calls mybeast-vulnerabilities makes, from images laid out in
+# $FAKE_DOCKER/images/<the reference, its / : @ as _>/ - root/ (its files, links as they are), env (its settings, a
+# line each), digests (its RepoDigests, a line each), volumes (its VOLUMEs, a line each). Every call is written down
+# in $FAKE_DOCKER/calls, a container is a file in $FAKE_DOCKER/containers while it exists, and each volume a create
+# makes for an image's VOLUME a file in $FAKE_DOCKER/volumes, which rm takes away only with --volumes (-v), as docker
+# does. It refuses what the CLI must never do: a create that may pull, and anything that runs or pulls.
+# FAKE_DOCKER_DOWN=1: no daemon to answer; FAKE_DOCKER_RM_FAILS=1: rm removes nothing.
+set -eu
+D=$FAKE_DOCKER
+printf '%s\n' "$*" >>"$D/calls"
+mkdir -p "$D/containers" "$D/volumes"
+if [ -n "${FAKE_DOCKER_DOWN:-}" ]; then
+    echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2
+    exit 1
+fi
+dir_of() { printf '%s/images/%s' "$D" "$(printf '%s' "$1" | tr '/:@' '___')"; }
+
+cmd=$1
+shift
+case $cmd in
+    image)
+        [ "$1" = inspect ] || { echo "the fake does not image $1" >&2; exit 1; }
+        shift
+        format=''
+        while [ $# -gt 1 ]; do
+            case $1 in
+                --format) format=$2; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        dir=$(dir_of "$1")
+        [ -d "$dir" ] || { printf 'Error: No such image: %s\n' "$1" >&2; exit 1; }
+        case $format in
+            *Config.Env*) cat "$dir/env" 2>/dev/null || true ;;
+            *RepoDigests*) cat "$dir/digests" 2>/dev/null || true ;;
+            *) echo 'sha256:1111111111111111111111111111111111111111111111111111111111111111' ;;
+        esac
+        ;;
+    create)
+        pull=''
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --pull=*) pull=${1#--pull=}; shift ;;
+                --label) shift 2 ;;
+                -*) shift ;;
+                *) break ;;
+            esac
+        done
+        [ "$pull" = never ] || { echo 'the fake refuses a create that may pull' >&2; exit 1; }
+        [ -d "$(dir_of "$1")" ] || { printf 'Unable to find image %s locally\n' "$1" >&2; exit 1; }
+        n=$(($(cat "$D/count" 2>/dev/null || echo 0) + 1))
+        echo "$n" >"$D/count"
+        printf '%s\n' "$1" >"$D/containers/c$n"
+        if [ -f "$(dir_of "$1")/volumes" ]; then
+            v=0
+            while IFS= read -r _; do v=$((v + 1)); : >"$D/volumes/c$n-$v"; done <"$(dir_of "$1")/volumes"
+        fi
+        echo "c$n"
+        ;;
+    cp)
+        follow=''
+        if [ "$1" = -L ]; then follow=1; shift; fi
+        id=${1%%:*}
+        path=${1#*:}
+        [ -f "$D/containers/$id" ] || { echo "Error: No such container: $id" >&2; exit 1; }
+        root=$(dir_of "$(cat "$D/containers/$id")")/root
+        if [ -n "$follow" ]; then
+            [ -e "$root$path" ] || { printf 'Error: Could not find the file %s in container %s\n' "$path" "$id" >&2; exit 1; }
+            cp -L "$root$path" "$2"
+        else
+            { [ -e "$root$path" ] || [ -L "$root$path" ]; } || { printf 'Error: Could not find the file %s in container %s\n' "$path" "$id" >&2; exit 1; }
+            cp -P "$root$path" "$2"
+        fi
+        ;;
+    rm)
+        if [ -n "${FAKE_DOCKER_RM_FAILS:-}" ]; then
+            echo 'Error response from daemon: removal of container is already in progress' >&2
+            exit 1
+        fi
+        volumes=''
+        for arg in "$@"; do
+            case $arg in --volumes | -v | -fv | -vf) volumes=1 ;; esac
+        done
+        for arg in "$@"; do
+            case $arg in
+                -*) ;;
+                *)
+                    rm -f "$D/containers/$arg"
+                    if [ -n "$volumes" ]; then rm -f "$D/volumes/$arg"-*; fi
+                    ;;
+            esac
+        done
+        ;;
+    *)
+        echo "the fake does not $cmd" >&2
+        exit 1
+        ;;
+esac
