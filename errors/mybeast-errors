@@ -209,9 +209,12 @@ settings() { # $1 secret: the server secret first (MYBEAST_ERRORS_SECRET, as the
         [ -n "${MYBEAST_ERRORS_KEY:-}" ] || die "MYBEAST_ERRORS_SECRET is not set (the project's server secret, sk_….…), nor MYBEAST_ERRORS_KEY, nor in $CONFIG_HINT"
     fi
     [ -n "${MYBEAST_ERRORS_KEY:-}" ] || die "MYBEAST_ERRORS_KEY is not set (an agent key: the project's Settings → Keys in Errors), nor in $CONFIG_HINT"
+    # Plain http only to this machine or a .test name, its host ending at a port, a / or the end of the address:
+    # http://localhost.example.com, http://localhost@example.com and http://example.com/shop.test are other hosts.
+    local here='^http://(localhost|127\.0\.0\.1|([A-Za-z0-9_-]+\.)+(localhost|test))(:[0-9]+)?(/.*)?$'
     case $MYBEAST_ERRORS_URL in
-        https://* | http://localhost* | http://127.0.0.1* | http://*.localhost* | http://*.test*) ;;
-        *) die "MYBEAST_ERRORS_URL must be https:// (plain http only for localhost, *.localhost and *.test)" ;;
+        https://*) ;;
+        *) [[ $MYBEAST_ERRORS_URL =~ $here ]] || die "MYBEAST_ERRORS_URL must be https:// (plain http only for localhost, *.localhost and *.test)" ;;
     esac
     [[ $MYBEAST_ERRORS_KEY =~ ^(ak|sk)_[A-Za-z0-9]+\.[A-Za-z0-9_-]+$ ]] || die "MYBEAST_ERRORS_KEY does not look like an agent key or a server secret (ak_….… or sk_….…)"
     command -v curl >/dev/null 2>&1 || die "curl is needed"

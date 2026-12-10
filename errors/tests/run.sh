@@ -423,6 +423,23 @@ check 'no key' has "$(KEY_NOW='' cli status 2>&1)" 'MYBEAST_ERRORS_KEY is not se
 check 'no key ends 2' same "$(KEY_NOW='' code_of cli status)" 2
 check 'not a key' has "$(KEY_NOW='st_x.y' cli status 2>&1)" 'does not look like an agent key'
 check 'plain http elsewhere' has "$(URL_NOW='http://example.com' cli status 2>&1)" 'must be https://'
+# Plain http only to this machine or a .test name: the host ends at a port, a / or the end of the address (until
+# 10.12.2026 http://localhost.example.com, http://127.0.0.1.example.com and http://shop.test.example.com passed). What
+# need not reach the stand-in goes through a proxy that is not there: should the rule let one by, nothing leaves.
+nowhere() { http_proxy='http://127.0.0.1:1' no_proxy='' NO_PROXY='' cli "$@"; }
+for url in "http://localhost:$PORT" "http://localhost:$PORT/" "http://app.localhost:$PORT"; do
+    check "plain http to $url" has "$(URL_NOW=$url cli status 2>&1)" 'Connected to qplet/manage'
+done
+for url in http://localhost http://localhost/errors "http://127.0.0.1:$PORT/errors" http://127.0.0.1 \
+    http://app.localhost/errors http://shop.test http://shop.test:8000 http://my_shop.test/errors; do
+    check "plain http to $url" has "$(URL_NOW=$url nowhere status 2>&1)" 'could not reach'
+done
+for url in http://localhost.example.com http://127.0.0.1.example.com http://shop.test.example.com \
+    http://localhost.example.com:8000/errors http://app.localhost.example.com http://localhost@example.com \
+    http://localhost:8000@example.com/errors http://example.com/shop.test http://example.com/app.localhost; do
+    check "plain http to $url is refused" has "$(URL_NOW=$url nowhere status 2>&1)" 'must be https://'
+    check "and ends 2" same "$(URL_NOW=$url code_of nowhere status)" 2
+done
 conf="$ROOT/errors.env"
 printf '# mine\nMYBEAST_ERRORS_URL="http://127.0.0.1:%s"\nexport MYBEAST_ERRORS_KEY=%s\n' "$PORT" "$KEY" >"$conf"
 chmod 600 "$conf"
