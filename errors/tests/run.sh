@@ -65,12 +65,12 @@ code_of() { "$@" >/dev/null 2>&1; echo $?; }
 fresh
 out=$(cli status 2>"$ROOT/err")
 check 'status ends 0' same "$?" 0
-check 'it says who and with what key' has "$out" 'Connected to qplet/manage with an agent key.'
+check 'it says who and with what key' has "$out" 'Connected to acme/shop with an agent key.'
 check 'and prints the environments' has "$out" 'production (production): heard 2026-12-01T16:59:02Z'
-check 'never its own first line' lacks "$out" 'connected qplet'
+check 'never its own first line' lacks "$out" 'connected acme'
 check 'asked for plain text' same "$(cat "$ROOT/state/accept")" 'text/plain'
 check 'at the right place' same "$(last)" 'GET /api/v1/me ?'
-check 'a server secret may ask too' has "$(KEY_NOW=$SECRET cli status 2>&1)" 'Connected to qplet/manage with a server secret: it reads, and asks the gate.'
+check 'a server secret may ask too' has "$(KEY_NOW=$SECRET cli status 2>&1)" 'Connected to acme/shop with a server secret: it reads, and asks the gate.'
 check 'the key is on no command line and in no log' lacks "$(cat "$ROOT/server.log")" "$KEY"
 
 # --- the issues, every option in its place in the query
@@ -406,7 +406,7 @@ touch "$ROOT/state/ended"
 check 'an ended subscription is still read' same "$(code_of cli issues)" 0
 out=$(cli resolve "$ID" 2>&1)
 check 'and changes nothing: that ends 3' same "$?" 3
-check 'in the service'"'"'s words' same "$out" "mybeast-errors: Manage's subscription ended on 29.10.2026: nothing new is taken in or added. Renew it at My Beast."
+check 'in the service'"'"'s words' same "$out" "mybeast-errors: Shop's subscription ended on 29.10.2026: nothing new is taken in or added. Renew it at My Beast."
 rm "$ROOT/state/ended"
 touch "$ROOT/state/down"
 out=$(cli status 2>&1)
@@ -428,12 +428,12 @@ check 'plain http elsewhere' has "$(URL_NOW='http://example.com' cli status 2>&1
 # need not reach the stand-in goes through a proxy that is not there: should the rule let one by, nothing leaves.
 nowhere() { http_proxy='http://127.0.0.1:1' no_proxy='' NO_PROXY='' cli "$@"; }
 for url in "http://localhost:$PORT" "http://localhost:$PORT/"; do
-    check "plain http to $url" has "$(URL_NOW=$url cli status 2>&1)" 'Connected to qplet/manage'
+    check "plain http to $url" has "$(URL_NOW=$url cli status 2>&1)" 'Connected to acme/shop'
 done
 # A .localhost name is this machine's, but curl must find it: a newer one answers it itself (8.5 does), Ubuntu 22.04's
 # 7.81 asks the resolver, which in a container knows no such name (curl's 6, "Could not resolve host"). There the rule
 # must still let the address by, and the command say it could not reach it. Asked on port 1, not the stand-in's.
-named='Connected to qplet/manage'
+named='Connected to acme/shop'
 curl --silent --output /dev/null --max-time 10 'http://app.localhost:1/'
 [ $? != 6 ] || named='could not reach'
 check "plain http to http://app.localhost:$PORT" has "$(URL_NOW="http://app.localhost:$PORT" cli status 2>&1)" "$named"
@@ -451,7 +451,7 @@ conf="$ROOT/errors.env"
 printf '# mine\nMYBEAST_ERRORS_URL="http://127.0.0.1:%s"\nexport MYBEAST_ERRORS_KEY=%s\n' "$PORT" "$KEY" >"$conf"
 chmod 600 "$conf"
 cfg() { env -u MYBEAST_ERRORS_KEY -u MYBEAST_ERRORS_URL HOME="$ROOT/home" MYBEAST_ERRORS_CONFIG="$conf" /bin/bash "$CLI" "$@"; }
-check 'a config file of mode 600 is read' has "$(cfg status 2>&1)" 'Connected to qplet/manage'
+check 'a config file of mode 600 is read' has "$(cfg status 2>&1)" 'Connected to acme/shop'
 chmod 644 "$conf"
 out=$(cfg status 2>&1)
 check 'a file others can read is refused' has "$out" "$conf can be read by others: chmod 600 $conf"

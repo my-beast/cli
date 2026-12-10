@@ -60,7 +60,7 @@ if ($sent !== "Bearer $agent" && $sent !== "Bearer $server") {
     $refuse(401, 'unauthenticated');
 }
 if ($method === 'POST' && is_file("$state/ended")) {
-    $refuse(402, "Manage's subscription ended on 29.10.2026: nothing new is taken in or added. Renew it at My Beast.");
+    $refuse(402, "Shop's subscription ended on 29.10.2026: nothing new is taken in or added. Renew it at My Beast.");
 }
 if ($method === 'POST' && $path === '/api/v1/releases') {
     $json = function (int $status, array $body): never {
@@ -111,15 +111,15 @@ $issue = [
     'events' => 350, 'events_1h' => 2, 'events_24h' => 14, 'people_24h' => 3, 'regressed_at' => '2026-12-01T16:00:00Z',
     'first_release' => '20261127-185045-267e1247',
     'last_release' => '20261201-101500-ab12cd34', 'snoozed_until' => null, 'assigned' => false,
-    'url' => "https://services.my-beast.com/qplet/manage/errors/issues/$id",
+    'url' => "https://services.my-beast.com/acme/shop/errors/issues/$id",
 ];
 
 if ($method === 'GET' && $path === '/api/v1/me') {
     $kind = $sent === "Bearer $agent" ? 'agent' : 'server';
     $answer(200, [
-        'workspace' => 'qplet', 'project' => 'manage', 'name' => 'Manage', 'key' => $kind, 'may' => $kind === 'agent' ? ['read', 'triage'] : ['read'],
+        'workspace' => 'acme', 'project' => 'shop', 'name' => 'Shop', 'key' => $kind, 'may' => $kind === 'agent' ? ['read', 'triage'] : ['read'],
         'environments' => [['name' => 'production', 'production' => true, 'heard' => '2026-12-01T16:59:02Z', 'release' => '20261127-185045-267e1247']],
-    ], "connected qplet/manage $kind\nproduction (production): heard 2026-12-01T16:59:02Z, release 20261127-185045-267e1247\nstaging: not heard");
+    ], "connected acme/shop $kind\nproduction (production): heard 2026-12-01T16:59:02Z, release 20261127-185045-267e1247\nstaging: not heard");
 }
 
 if ($method === 'GET' && $path === '/api/v1/issues') {

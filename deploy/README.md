@@ -97,9 +97,9 @@ and says what it found. It ends with 2 when something is wrong.
 ```
 $ mybeast-deploy job --app web --env production --releases-dir ~/web/releases --check -- ~/bin/rollback-web
 mybeast-deploy: checking the job for web in production. Nothing will be run.
-  key        ok: it is for web in production (qplet.com)
-  releases   5 in /home/qplet/web/releases: v3.12.1 v3.11.4 v3.11.3 v3.11.2 v3.11.1
-  command    /home/qplet/bin/rollback-web (it gets RELEASE=<one of the releases>)
+  key        ok: it is for web in production (Shop)
+  releases   5 in /home/shop/web/releases: v3.12.1 v3.11.4 v3.11.3 v3.11.2 v3.11.1
+  command    /home/shop/bin/rollback-web (it gets RELEASE=<one of the releases>)
   the page   off: an admin switches it on at https://services.my-beast.com/…
 mybeast-deploy: Deploys heard this machine as web-1.
 ```
