@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The CLI's tests: mybeast-errors against a stand-in of the service's API (tests/fake-service.php, php -S), which
 # answers each endpoint of handover/errors-revisit/API.md in JSON and in plain text and writes down what it was sent.
-# Run it with the bash the CLI must work with: `/bin/bash tests/run.sh` (3.2 on macOS).
+# Run it with the bash the CLI must work with: `/bin/bash tests/run.sh` (3.2 on macOS). A release's lock files are
+# tests/locks: one front end in every kind of lock, and composer.lock, as mybeast/errors-laravel's tests have them.
 
 set -uo pipefail
 
@@ -31,9 +32,11 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do curl --silent --max-time 1 "http://127.0.0.1:$
 fresh() { rm -rf "$ROOT/state" && mkdir -p "$ROOT/state"; }
 
 cli() { # the CLI as a deploy script runs it, with settings in the environment and no config file
-    env -u MYBEAST_ERRORS_KEY -u MYBEAST_ERRORS_URL HOME="$ROOT/home" MYBEAST_ERRORS_CONFIG="$ROOT/none" \
+    env -u MYBEAST_ERRORS_KEY -u MYBEAST_ERRORS_URL -u MYBEAST_ERRORS_SECRET -u MYBEAST_ERRORS_RELEASE \
+        HOME="$ROOT/home" MYBEAST_ERRORS_CONFIG="$ROOT/none" \
         MYBEAST_ERRORS_GATE_EVERY="${EVERY_NOW-0}" MYBEAST_ERRORS_GATE_UNHEARD="${UNHEARD_NOW-600}" \
-        MYBEAST_ERRORS_URL="${URL_NOW-http://127.0.0.1:$PORT}" MYBEAST_ERRORS_KEY="${KEY_NOW-$KEY}" /bin/bash "$CLI" "$@"
+        MYBEAST_ERRORS_URL="${URL_NOW-http://127.0.0.1:$PORT}" MYBEAST_ERRORS_KEY="${KEY_NOW-$KEY}" \
+        ${SECRET_NOW+MYBEAST_ERRORS_SECRET=$SECRET_NOW} ${RELEASE_NOW+MYBEAST_ERRORS_RELEASE=$RELEASE_NOW} /bin/bash "$CLI" "$@"
 }
 
 check() { # $1 what, then a condition
@@ -233,6 +236,167 @@ rm "$ROOT/state/down"
 check 'a refusal in --wait is not tried again' same "$(KEY_NOW='ak_other00000000001.secret-secret' code_of cli gate --release r1 --wait)" 3
 check 'a bad MYBEAST_ERRORS_GATE_EVERY ends 2' same "$(EVERY_NOW=soon code_of cli gate --release r1)" 2
 
+# --- a release: live, with the packages it runs
+LOCKS="$HERE/locks"
+app="$ROOT/app" # a Laravel app's folder: composer.lock and its front end's package-lock.json side by side
+mkdir -p "$app" "$ROOT/empty" "$ROOT/broken" "$ROOT/min" "$ROOT/big" "$ROOT/long"
+cp "$LOCKS/composer/composer.json" "$LOCKS/composer/composer.lock" "$LOCKS/npm/package-lock.json" "$app/"
+inapp() { (cd "$app" && cli "$@"); }
+body() { tail -1 "$ROOT/state/releases"; } # the last body a release's call sent
+alone='{"version":"1.4.2","environment":"production"}'
+
+fresh
+out=$(KEY_NOW=$SECRET inapp release --release 1.4.2 2>"$ROOT/err")
+check 'release ends 0' same "$?" 0
+check 'it says what it read' has "$out" '11 package(s) from composer.lock and package-lock.json.'
+check 'that the release is live, and who is told' has "$out" '1.4.2 is live in production; 2 person(s) to be told an issue is fixed.'
+check 'and what changed, as the SDK says it' has "$out" 'Packages: 4 changed since 1.4.1 (2 up, 1 down, 1 added; 1 a major step).'
+check 'nothing on the error output' same "$(cat "$ROOT/err")" ''
+check 'one call, at its place' same "$(last)" 'POST /api/v1/releases ?'
+check 'in JSON' same "$(cat "$ROOT/state/content-type")" 'application/json'
+b=$(body)
+check 'the release and its environment first' has "$b" '{"version":"1.4.2","environment":"production","packages":{"composer":['
+check 'what the app asks for is direct' has "$b" '{"name":"guzzlehttp\/guzzle","version":"7.9.2","direct":true}'
+check 'a branch with its commit' has "$b" '{"name":"acme\/private-lib","version":"dev-main 0123456","direct":true}'
+check 'what it does not ask for is not' has "$b" '{"name":"psr\/log","version":"3.0.2"}'
+check 'the front end too' has "$b" '"npm":[{"name":"asynckit","version":"0.4.0"},{"name":"axios","version":"1.7.2","direct":true}'
+check 'no development package by default' lacks "$b" 'phpunit'
+check 'nor the front end'"'"'s' lacks "$b" 'vite'
+check 'nor a list of the lists holding them' lacks "$b" '"dev"'
+check 'never where a package came from' lacks "$b" '://'
+check 'nor the token in its address' lacks "$b" 'ci-token'
+check 'nor a whole commit' lacks "$b" '0123456789abcdef'
+check 'the secret is on no command line and in no log' lacks "$(cat "$ROOT/server.log")" "$SECRET"
+check 'a dry run sends nothing and prints the same body' same "$(KEY_NOW='' inapp release --release 1.4.2 --dry-run 2>/dev/null)" "$b"
+check 'and says what it read beside it' has "$(KEY_NOW='' inapp release --release 1.4.2 --dry-run 2>&1 >/dev/null)" '11 package(s) from composer.lock and package-lock.json.'
+check 'it asked nothing more' same "$(calls 'POST /api/v1/releases')" 1
+
+KEY_NOW=$SECRET inapp release --release 1.4.2 --dev >/dev/null 2>&1
+b=$(body)
+check '--dev: the development ones, marked' has "$b" '{"name":"phpunit\/phpunit","version":"11.5.0","direct":true,"dev":true}'
+check 'the front end'"'"'s too' has "$b" '{"name":"vite","version":"5.4.0","direct":true,"dev":true}'
+check 'and which lists hold them' has "$b" '],"dev":["composer","npm"]}}'
+check '--dev says how many' has "$(KEY_NOW='' inapp release --release 1.4.2 --dev --dry-run 2>&1 >/dev/null)" '16 package(s) from composer.lock and package-lock.json.'
+
+# Every kind of lock reads alike: one front end in each.
+KEY_NOW=$SECRET cli release --release 1.4.2 --lock "$LOCKS/npm/package-lock.json" >/dev/null 2>&1
+front=$(body)
+check 'a lock named by its path, from anywhere' has "$front" '{"version":"1.4.2","environment":"production","packages":{"npm":[{"name":"asynckit"'
+KEY_NOW=$SECRET cli release --release 1.4.2 --lock "$LOCKS/npm/package-lock.json" --dev >/dev/null 2>&1
+frontdev=$(body)
+for kind in npm1/package-lock.json pnpm5/pnpm-lock.yaml pnpm6/pnpm-lock.yaml pnpm9/pnpm-lock.yaml yarn1/yarn.lock berry/yarn.lock; do
+    KEY_NOW=$SECRET cli release --release 1.4.2 --lock "$LOCKS/$kind" >/dev/null 2>&1
+    check "$kind reads as package-lock.json does" same "$(body)" "$front"
+    KEY_NOW=$SECRET cli release --release 1.4.2 --lock "$LOCKS/$kind" --dev >/dev/null 2>&1
+    check "$kind with --dev too" same "$(body)" "$frontdev"
+done
+php -r 'echo json_encode(json_decode(file_get_contents($argv[1])));' "$LOCKS/npm/package-lock.json" >"$ROOT/min/package-lock.json"
+check 'a lock on one line reads as the same' same "$(cd "$ROOT/min" && KEY_NOW=$SECRET cli release --release 1.4.2 >/dev/null 2>&1; body)" "$front"
+(cd "$app" && KEY_NOW=$SECRET cli release --release=1.4.2 --lock=package-lock.json --env=staging >/dev/null 2>&1)
+check '--name=value, and a lock named in this folder' same "$(body)" "${front/production/staging}"
+
+# A lock that can't be read is said and left out; the release goes all the same.
+printf 'not a lock\n' >"$ROOT/broken/package-lock.json"
+out=$(KEY_NOW=$SECRET cli release --release 1.4.2 --lock "$ROOT/broken/package-lock.json" 2>&1)
+check 'a lock that is not JSON ends 0' same "$?" 0
+check 'it is said' has "$out" "mybeast-errors: $ROOT/broken/package-lock.json: is not JSON"
+check 'and the release goes without packages' has "$out" 'No lock file read: the release goes without its packages.'
+check 'still live' has "$out" '1.4.2 is live in production'
+check 'with no list' same "$(body)" "$alone"
+head -c 900 "$LOCKS/npm/package-lock.json" >"$ROOT/broken/package-lock.json"
+check 'nor half of one' has "$(KEY_NOW=$SECRET cli release --release 1.4.2 --lock "$ROOT/broken/package-lock.json" 2>&1)" 'package-lock.json: is not JSON'
+printf '{"name": "x", "lockfileVersion": 2}' >"$ROOT/broken/composer.lock"
+check 'a lock of another kind' has "$(KEY_NOW=$SECRET cli release --release 1.4.2 --lock "$ROOT/broken/composer.lock" 2>&1)" 'composer.lock: has no "packages": not a composer.lock'
+out=$(KEY_NOW=$SECRET cli release --release 1.4.2 --lock "$ROOT/none/yarn.lock" --lock "$LOCKS/npm/package-lock.json" --lock Gemfile.lock 2>&1)
+check 'one that is not there' has "$out" "mybeast-errors: $ROOT/none/yarn.lock: cannot be read"
+check 'one this does not read' has "$out" 'mybeast-errors: Gemfile.lock: not a lock file this reads (composer.lock, package-lock.json, pnpm-lock.yaml, yarn.lock)'
+check 'and the others still go' same "$(body)" "$front"
+out=$(cd "$ROOT/empty" && KEY_NOW=$SECRET cli release --release 1.4.2 2>&1)
+check 'no lock here: still 0' same "$?" 0
+check 'and said' has "$out" 'No lock file read: the release goes without its packages.'
+check 'live without a list' same "$(body)" "$alone"
+out=$(KEY_NOW=$SECRET inapp release --release 1.4.2 --no-packages 2>&1)
+check '--no-packages reads no lock' lacks "$out" 'package(s) from'
+check 'sends none' same "$(body)" "$alone"
+check 'and an answer without them says nothing of them' lacks "$out" 'Packages:'
+
+# Bounded as the service takes it: the app's own first.
+php -r '$p = ["" => ["name" => "big", "dependencies" => ["pkg-5099" => "1.0.0"]]];
+    for ($i = 0; $i < 5100; $i++) { $p["node_modules/pkg-$i"] = ["version" => "1.0.0"]; }
+    echo json_encode(["name" => "big", "lockfileVersion" => 3, "packages" => $p], JSON_PRETTY_PRINT);' >"$ROOT/big/package-lock.json"
+out=$(cd "$ROOT/big" && KEY_NOW=$SECRET cli release --release 1.4.2 2>&1)
+check 'more than 5,000: the first ones' has "$out" '5000 package(s) from package-lock.json - the first 5000: the service takes no more.'
+b=$(body)
+check 'it says it is cut' has "$b" '],"cut":true}}'
+check '5,000 of them' same "$(printf '%s' "$b" | grep -o '"name"' | wc -l | tr -d ' ')" 5000
+check 'the one the app asks for among them' has "$b" '{"name":"pkg-5099","version":"1.0.0","direct":true}'
+php -r '$p = [];
+    for ($i = 0; $i < 4000; $i++) { $p["node_modules/n$i-".str_repeat("x", 200)] = ["version" => "1.0.0-".str_repeat("a", 58)]; }
+    echo json_encode(["lockfileVersion" => 3, "packages" => $p]);' >"$ROOT/long/package-lock.json"
+(cd "$ROOT/long" && KEY_NOW=$SECRET cli release --release 1.4.2 >/dev/null 2>&1)
+b=$(body)
+check 'what fits in a megabyte, whatever their names' same "$([ ${#b} -lt 950100 ] && [ ${#b} -gt 940000 ] && echo yes)" yes
+check 'and says so' has "$b" '],"cut":true}}'
+
+# A list the service, or what stands before it, does not take: said, and the release goes without it.
+fresh
+touch "$ROOT/state/refuse-list"
+out=$(KEY_NOW=$SECRET inapp release --release 1.4.2 2>&1)
+check 'a list refused still ends 0' same "$?" 0
+check 'in the service'"'"'s words' has "$out" 'mybeast-errors: the service took no package list (`packages.npm[0]`: a name is 1-214 letters, digits and @ / . _ ~ * ! + -.); the release goes without it'
+check 'asked again without it' same "$(calls 'POST /api/v1/releases')" 2
+check 'the second time with no list' same "$(body)" "$alone"
+check 'and is live' has "$out" '1.4.2 is live in production'
+fresh
+touch "$ROOT/state/too-big"
+out=$(KEY_NOW=$SECRET inapp release --release 1.4.2 2>&1)
+check 'a 413 from before the service: 0' same "$?" 0
+check 'said in a line' has "$out" 'mybeast-errors: the service took no package list (it answered 413); the release goes without it'
+check 'never its page' lacks "$out" 'html'
+check 'without the list' same "$(body)" "$alone"
+fresh
+touch "$ROOT/state/refuse-other"
+out=$(KEY_NOW=$SECRET inapp release --release 1.4.2 2>&1)
+check 'any other refusal ends 3' same "$?" 3
+check 'in its words' has "$out" 'mybeast-errors: The version format is invalid.'
+check 'asked once' same "$(calls 'POST /api/v1/releases')" 1
+fresh
+touch "$ROOT/state/ended"
+check 'an ended subscription ends 3' same "$(KEY_NOW=$SECRET code_of inapp release --release 1.4.2)" 3
+
+# What the service made of the list, each way it says it.
+fresh
+said() { printf '%s' "$1" >"$ROOT/state/said"; KEY_NOW=$SECRET inapp release --release 1.4.2 2>&1 | grep '^Packages:'; }
+check 'sent before' same "$(said '{"first":false}')" 'Packages: this release sent its list here before; that one stays.'
+check 'the first' same "$(said '{"before":null}')" 'Packages: the first list here, nothing to compare with yet.'
+check 'not comparable' same "$(said '{"compared":false}')" 'Packages: 1.4.1, live before it, sent no list of the same kind: nothing compared.'
+check 'none changed' same "$(said '{"changed":0}')" 'Packages: none changed since 1.4.1.'
+check 'the rest' same "$(said '{"changed":3,"up":0,"down":0,"added":0,"removed":2,"other":1,"major":0}')" 'Packages: 3 changed since 1.4.1 (2 removed, 1 otherwise).'
+rm "$ROOT/state/said"
+
+# --json, the keys and what it is called with.
+fresh
+out=$(KEY_NOW=$SECRET inapp release --release 1.4.2 --json 2>"$ROOT/err")
+check '--json prints the answer as it came' same "$(printf '%s' "$out" | head -c 60)" '{"version":"1.4.2","environment":"production","notified":2,"'
+check 'one line of it' same "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 1
+check 'what it read beside it' has "$(cat "$ROOT/err")" '11 package(s) from composer.lock and package-lock.json.'
+fresh
+out=$(inapp release --release 1.4.2 2>&1)
+check 'an agent key is refused here' has "$out" "mybeast-errors: a release needs the project's server secret (sk_….…, MYBEAST_ERRORS_SECRET), not an agent key"
+check 'that ends 2' same "$(code_of inapp release --release 1.4.2)" 2
+check 'and asks nothing' absent "$ROOT/state/requests"
+check 'MYBEAST_ERRORS_SECRET is read, as the SDKs read it' same "$(KEY_NOW='' SECRET_NOW=$SECRET code_of inapp release --release 1.4.2)" 0
+check 'before MYBEAST_ERRORS_KEY' same "$(SECRET_NOW=$SECRET code_of inapp release --release 1.4.2)" 0
+check 'no secret at all' has "$(KEY_NOW='' inapp release --release 1.4.2 2>&1)" 'MYBEAST_ERRORS_SECRET is not set'
+check 'no release ends 2' same "$(KEY_NOW=$SECRET code_of inapp release)" 2
+check 'and says how to give one' has "$(KEY_NOW=$SECRET inapp release 2>&1)" 'release needs --release VERSION (or MYBEAST_ERRORS_RELEASE)'
+RELEASE_NOW=2.0.0 KEY_NOW=$SECRET inapp release --no-packages >/dev/null 2>&1
+check 'MYBEAST_ERRORS_RELEASE names it' same "$(body)" '{"version":"2.0.0","environment":"production"}'
+check 'a release the service would refuse ends 2' same "$(KEY_NOW=$SECRET code_of inapp release --release 'a b')" 2
+check 'an environment too' same "$(KEY_NOW=$SECRET code_of inapp release --release 1.4.2 --env Production)" 2
+check '--no-packages with --dev is a wrong call' same "$(KEY_NOW=$SECRET code_of inapp release --release 1.4.2 --no-packages --dev)" 2
+check 'an option it does not take' same "$(KEY_NOW=$SECRET code_of inapp release --release 1.4.2 --tab inbox)" 2
+
 # --- what a person sees when it goes wrong
 fresh
 out=$(KEY_NOW='ak_other00000000001.secret-secret' cli issues 2>&1)
@@ -282,7 +446,9 @@ check 'no command shows the usage' has "$(cli 2>&1)" 'mybeast-errors gate --rele
 check 'help too' has "$(cli help)" 'mybeast-errors issues'
 check '--version' same "$(cli --version)" 'mybeast-errors 1'
 check 'each command has its own --help' has "$(cli gate --help)" '--wait'
-for c in status issues show resolve reopen snooze note gate; do
+check 'release'"'"'s too' has "$(cli release --help)" '--dry-run'
+check 'the usage names it' has "$(cli help)" 'mybeast-errors release --release V'
+for c in status issues show resolve reopen snooze note gate release; do
     check "$c --help ends 0" same "$(code_of cli "$c" --help)" 0
 done
 check 'an unknown command ends 2' same "$(code_of cli fly)" 2

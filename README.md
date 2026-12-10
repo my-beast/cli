@@ -6,7 +6,7 @@ Five commands for the machines that build, deploy and run your apps, one bash fi
 | Command | Product | Does |
 |---|---|---|
 | [`mybeast-deploy`](deploy/README.md) | [Deploys](https://services.my-beast.com/deploys) | Runs your own deploy or rollback script as it is, and reports it: who shipped what, the log, the outcome. On your server, as a job: rolls back when someone asks on the Deploys page |
-| [`mybeast-errors`](errors/README.md) | [Errors](https://services.my-beast.com/errors) | Reads a project's issues and triages them (resolve, reopen, snooze, note); asks whether a release is clean, and holds a deploy until it is |
+| [`mybeast-errors`](errors/README.md) | [Errors](https://services.my-beast.com/errors) | Reads a project's issues and triages them (resolve, reopen, snooze, note); says a release is live with the packages it runs; asks whether a release is clean, and holds a deploy until it is |
 | [`mybeast-secrets`](secrets/README.md) | [Secrets](https://services.my-beast.com/secrets) | Writes one environment's variables to a `.env`, or runs a command with them and writes nothing |
 | [`mybeast-translations`](translations/README.md) | [Translations](https://services.my-beast.com/translations) | Sends an app's language files as they are, and writes the reviewed words back into them; fails CI while a language misses keys |
 | [`mybeast-vulnerabilities`](vulnerabilities/README.md) | [Vulnerabilities](https://services.my-beast.com/vulnerabilities) | Pushes the packages an app runs (its lock files), and fails CI while a hole that bad is open |

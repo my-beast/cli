@@ -17,7 +17,13 @@ declare(strict_types=1);
  *              clean, broken, early or unheard
  *   empty      the issue list is empty
  *   more       the issue list says there is another page
- * Keys: AGENT answers everything, SERVER only reads (a POST is 403), any other is 401.
+ *   refuse-list   a release's call with packages answers 422 on `packages`, as the service does a list it won't take
+ *   too-big       a release's call with packages answers 413 with a page, as what stands before the service may
+ *   refuse-other  a release's call answers 422 on `version`
+ *   said          JSON over what a release's answer says of its packages
+ * A release's call (POST /api/v1/releases, the server secret only) writes each body it was sent, a line each, in
+ * `releases`, and answers JSON whatever it accepts, as the service does.
+ * Keys: AGENT answers everything, SERVER only reads (a POST is 403) and says a release is live, any other is 401.
  */
 
 $state = getenv('FAKE_STATE') ?: sys_get_temp_dir();
@@ -55,6 +61,44 @@ if ($sent !== "Bearer $agent" && $sent !== "Bearer $server") {
 }
 if ($method === 'POST' && is_file("$state/ended")) {
     $refuse(402, "Manage's subscription ended on 29.10.2026: nothing new is taken in or added. Renew it at My Beast.");
+}
+if ($method === 'POST' && $path === '/api/v1/releases') {
+    $json = function (int $status, array $body): never {
+        http_response_code($status);
+        header('Content-Type: application/json');
+        echo json_encode($body, JSON_UNESCAPED_SLASHES);
+        exit;
+    };
+    if ($sent !== "Bearer $server") {
+        $json(401, ['message' => 'unauthenticated']);
+    }
+    $body = (string) file_get_contents('php://input');
+    file_put_contents("$state/releases", $body."\n", FILE_APPEND);
+    file_put_contents("$state/content-type", $_SERVER['CONTENT_TYPE'] ?? '');
+    $sentRelease = json_decode($body, true);
+    $listed = is_array($sentRelease['packages'] ?? null);
+    if (is_file("$state/refuse-other")) {
+        $json(422, ['message' => 'The version format is invalid.', 'field' => 'version']);
+    }
+    if ($listed && is_file("$state/refuse-list")) {
+        $json(422, ['message' => '`packages.npm[0]`: a name is 1-214 letters, digits and @ / . _ ~ * ! + -.', 'field' => 'packages']);
+    }
+    if ($listed && is_file("$state/too-big")) {
+        http_response_code(413);
+        header('Content-Type: text/html');
+        echo '<html><body><h1>413 Request Entity Too Large</h1></body></html>';
+        exit;
+    }
+    $count = 0;
+    foreach (['composer', 'npm'] as $ecosystem) {
+        $count += count($sentRelease['packages'][$ecosystem] ?? []);
+    }
+    $said = ['count' => $count, 'first' => true, 'before' => '1.4.1', 'compared' => true, 'cut' => ($sentRelease['packages']['cut'] ?? false) === true,
+        'changed' => 4, 'added' => 1, 'removed' => 0, 'up' => 2, 'down' => 1, 'major' => 1, 'minor' => 1, 'patch' => 1, 'other' => 0];
+    if (is_file("$state/said")) {
+        $said = (array) json_decode((string) file_get_contents("$state/said"), true) + $said;
+    }
+    $json(200, ['version' => $sentRelease['version'] ?? null, 'environment' => $sentRelease['environment'] ?? null, 'notified' => 2] + ($listed ? ['packages' => $said] : []));
 }
 if ($method === 'POST' && $sent !== "Bearer $agent") {
     $refuse(403, 'A server secret reads. Triage takes an agent key.');

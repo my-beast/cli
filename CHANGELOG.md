@@ -3,6 +3,11 @@
 ## Unreleased
 
 - `mybeast-errors`: read and triage a project's issues, and ask whether a release is clean. See `errors/README.md`.
+- `mybeast-errors release`: says a release is live in an environment, with the packages it runs - names and
+  versions from `composer.lock` and the front end's `package-lock.json`, `pnpm-lock.yaml` or `yarn.lock` (Yarn 1 and
+  2+), what the app asks for itself marked, development packages only with `--dev` -, so an issue it brings names
+  the packages it changed. For any app, a Node one too; read with grep and awk as `mybeast/errors-laravel` reads
+  them. Takes the server secret from `MYBEAST_ERRORS_SECRET`, as the SDKs do. `--dry-run` shows what would go.
 
 ## 0.3.0 - 2026-11-17
 

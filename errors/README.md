@@ -1,7 +1,8 @@
 # mybeast-errors
 
-Reads and triages a project's issues in [My Beast Errors](https://services.my-beast.com/errors), and asks whether a
-release is clean. Bash and curl, nothing else; bash 3.2 (macOS) and up.
+Reads and triages a project's issues in [My Beast Errors](https://services.my-beast.com/errors), says a release is
+live with the packages it runs, and asks whether a release is clean. Bash, curl, grep and awk, nothing else; bash 3.2
+(macOS) and up.
 
 ## Install
 
@@ -27,6 +28,9 @@ The key is an **agent key**: make it on the project's Settings → Keys in Error
 the project's issues and triages them; it sends no event and erases nobody. The project's **server secret**
 (`sk_….…`) reads and asks the gate, so a deploy that already holds it needs no other key; it cannot triage.
 
+A release takes the server secret: `MYBEAST_ERRORS_SECRET`, as the SDKs read it - so a deploy that runs an app with
+Errors has it already -, else `MYBEAST_ERRORS_KEY`.
+
 The key goes to curl on its standard input, never on its command line. The file is read, never run, and a file other
 users can read is refused.
 
@@ -41,6 +45,7 @@ mybeast-errors reopen <issue id>
 mybeast-errors snooze <issue id> [--hours 24]
 mybeast-errors note <issue id> "text"
 mybeast-errors gate --release V [--env production] [--minutes 30] [--wait] [--json]
+mybeast-errors release --release V [--env production] [--lock FILE]... [--dev] [--no-packages] [--dry-run] [--json]
 ```
 
 `mybeast-errors COMMAND --help` says more about one command. The service is asked for plain text; with `--json` it is
@@ -97,12 +102,36 @@ asked for JSON, and that is printed as it came.
   `MYBEAST_ERRORS_GATE_EVERY` (seconds between asks) and `MYBEAST_ERRORS_GATE_UNHEARD` (seconds to wait for an
   unheard release) change the two; they are there for tests.
 
+- **release** says a release is live in an environment, with the packages it runs, so the page of an issue it brings
+  names the packages it changed, the ones its stack goes through first ("Release 1.4.2 changed 4 packages since
+  1.4.1: guzzlehttp/guzzle 7.9.2 → 7.10.0 is in this stack; …"). Run it from the deploy, in the app's folder, once
+  the release serves requests; `--release` is the release as the app's errors name it (`MYBEAST_ERRORS_RELEASE` when
+  it is set), `--env` defaults to `production`.
+
+  ```bash
+  mybeast-errors release --release "$RELEASE" --env production
+  ```
+
+  It reads `composer.lock` and the first of `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml` and
+  `yarn.lock` in the folder, or the files `--lock` names (as many as you like; a package.json or composer.json beside
+  each says what the app asks for itself). It sends each package's name and version, whether the app asks for it
+  itself, and whether it is only for development - never where a package came from: no address, no token, no whole
+  commit. What runs in production goes; `--dev` sends the development packages too, each marked - for a front end
+  built from its devDependencies, as a Laravel app's often is. At most 5,000 packages, and what fits in the service's
+  1 MB, the ones the app asks for first: a longer list says it was cut.
+  `--dry-run` prints what would be sent and sends nothing; it needs no key.
+
+  A lock it cannot read is said and left out, and a list the service does not take is said, and the release goes
+  live without it: a deploy never stops for its packages. A Laravel app has the same in
+  `php artisan mybeast:errors-release`, which sends its front end's lock whole.
+
 ## In a deploy script
 
 Put the gate between two regions: the second goes out only when the first one's release is clean.
 
 ```bash
 make release:eu
+mybeast-errors release --release "$RELEASE" --env production
 mybeast-errors gate --release "$RELEASE" --env production --minutes 30 --wait && make release:ru
 ```
 
@@ -131,7 +160,7 @@ claude mcp add --transport http mybeast-errors https://services.my-beast.com/err
 |---|---|
 | 0 | done (a gate: clean) |
 | 1 | a gate: broken |
-| 2 | its own refusals: a wrong call, no key, a config file others can read |
+| 2 | its own refusals: a wrong call, no key, a config file others can read, an agent key for a release |
 | 3 | the service could not be asked, or refused (a key it does not know, an unknown issue, a change after the subscription ended) |
 | 4 | a gate: early or unheard |
 

@@ -9,10 +9,12 @@
 #   mybeast-errors snooze ISSUE [--hours 24]
 #   mybeast-errors note ISSUE "text"
 #   mybeast-errors gate --release V [--env production] [--minutes 30] [--wait] [--json]
+#   mybeast-errors release --release V [--env production] [--lock FILE]... [--dev] [--no-packages] [--dry-run] [--json]
 #
 # Reads MYBEAST_ERRORS_URL (default https://services.my-beast.com/errors) and MYBEAST_ERRORS_KEY (an agent key, ak_….…,
 # made on the project's Settings → Keys in Errors; a server secret, sk_….…, reads and asks the gate) from the
-# environment or from ~/.config/mybeast/errors.env. Bash and curl, nothing else; bash 3.2 (macOS) and up. The key goes
+# environment or from ~/.config/mybeast/errors.env; a release takes the server secret, MYBEAST_ERRORS_SECRET as the SDKs
+# read it, else MYBEAST_ERRORS_KEY. Bash, curl, grep and awk, nothing else; bash 3.2 (macOS) and up. The key goes
 # to curl on its standard input, never on its command line. The service is asked for plain text, and answers with
 # the first line for this command and the rest for you; --json asks for JSON and prints it as it came.
 #
@@ -52,12 +54,14 @@ $SELF $VERSION - read and triage a project's issues in My Beast Errors, and ask 
   $SELF snooze ISSUE [--hours N]
   $SELF note ISSUE TEXT
   $SELF gate --release V [--env NAME] [--minutes N] [--wait] [--json]
+  $SELF release --release V [--env NAME] [--lock FILE]... [--dev] [--no-packages] [--dry-run] [--json]
 
 ISSUE is an issue's id (a UUID); show takes an event's reference (8 hex) too.
 $SELF COMMAND --help says more about one command.
 
 Needs MYBEAST_ERRORS_KEY (an agent key: the project's Settings → Keys in Errors) and, if it is not the default,
-MYBEAST_ERRORS_URL, exported or in ${CONFIG_HINT}.
+MYBEAST_ERRORS_URL, exported or in ${CONFIG_HINT}. A release needs the project's server secret: MYBEAST_ERRORS_SECRET,
+as the SDKs read it, or MYBEAST_ERRORS_KEY.
 Ends with 0, 1 (a gate: broken), 2 (a wrong call), 3 (the service could not be asked, or refused) or 4 (a gate: early
 or unheard).
 EOF
@@ -133,6 +137,25 @@ $SELF gate --release V [--env NAME] [--minutes N] [--wait] [--json]
   A server secret may ask the gate, so a deploy that holds one needs no other key.
 EOF
             ;;
+        release)
+            cat <<EOF
+$SELF release --release V [--env NAME] [--lock FILE]... [--dev] [--no-packages] [--dry-run] [--json]
+  Says a release is live in an environment, with the packages it runs, so an issue it brings names the ones it
+  changed. Run it from the deploy, in the app's folder, once the release serves requests.
+  --release      the release, as the app's errors name it (default: MYBEAST_ERRORS_RELEASE)
+  --env          the environment (default: production)
+  --lock         a lock file to read; again for another (default: composer.lock and the first of package-lock.json,
+                 npm-shrinkwrap.json, pnpm-lock.yaml and yarn.lock in this folder). Names and versions only, never
+                 where a package came from.
+  --dev          development packages too, each marked (default: what runs in production)
+  --no-packages  says the release is live without its packages
+  --dry-run      prints what would be sent and sends nothing; needs no key
+  --json         prints the service's answer as it came
+  A lock that cannot be read is said and left out, and a list the service does not take is said and the release
+  goes without it: a deploy never stops for its packages. Needs the project's server secret: MYBEAST_ERRORS_SECRET,
+  as the SDKs read it, or MYBEAST_ERRORS_KEY.
+EOF
+            ;;
     esac
 }
 
@@ -162,9 +185,17 @@ config_value() { # $1 file, $2 name
     done <"$1"
 }
 
-settings() {
+# A folder of this run's own, removed at the end.
+work() {
+    [ -n "$WORK" ] || WORK=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/mybeast-errors.XXXXXX")
+}
+
+settings() { # $1 secret: the server secret first (MYBEAST_ERRORS_SECRET, as the SDKs read it), as a release needs it
     local file=${MYBEAST_ERRORS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/mybeast/errors.env}
 
+    if [ "${1:-}" = secret ] && [ -n "${MYBEAST_ERRORS_SECRET:-}" ]; then
+        MYBEAST_ERRORS_KEY=$MYBEAST_ERRORS_SECRET
+    fi
     if { [ -z "${MYBEAST_ERRORS_URL:-}" ] || [ -z "${MYBEAST_ERRORS_KEY:-}" ]; } && [ -f "$file" ]; then
         if [ -n "$(find "$file" -prune \( -perm -004 -o -perm -040 \) 2>/dev/null)" ]; then
             die "$file can be read by others: chmod 600 $file"
@@ -174,6 +205,9 @@ settings() {
     fi
     [ -n "${MYBEAST_ERRORS_URL:-}" ] || MYBEAST_ERRORS_URL=$DEFAULT_URL
 
+    if [ "${1:-}" = secret ]; then
+        [ -n "${MYBEAST_ERRORS_KEY:-}" ] || die "MYBEAST_ERRORS_SECRET is not set (the project's server secret, sk_….…), nor MYBEAST_ERRORS_KEY, nor in $CONFIG_HINT"
+    fi
     [ -n "${MYBEAST_ERRORS_KEY:-}" ] || die "MYBEAST_ERRORS_KEY is not set (an agent key: the project's Settings → Keys in Errors), nor in $CONFIG_HINT"
     case $MYBEAST_ERRORS_URL in
         https://* | http://localhost* | http://127.0.0.1* | http://*.localhost* | http://*.test*) ;;
@@ -184,7 +218,7 @@ settings() {
 
     URL=${MYBEAST_ERRORS_URL%/}
     KEY=$MYBEAST_ERRORS_KEY
-    WORK=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/mybeast-errors.XXXXXX")
+    work
 }
 
 # ------------------------------------------------------------------------------------------------------- the API
@@ -292,7 +326,7 @@ expand_args() {
     A=()
     for a in "$@"; do
         case $a in
-            --env=* | --tab=* | --search=* | --release=* | --new-in=* | --seen=* | --limit=* | --page=* | --hours=* | --minutes=* | --note=*)
+            --env=* | --tab=* | --search=* | --release=* | --new-in=* | --seen=* | --limit=* | --page=* | --hours=* | --minutes=* | --note=* | --lock=*)
                 A+=("${a%%=*}" "${a#*=}")
                 ;;
             *) A+=("$a") ;;
@@ -598,6 +632,806 @@ gate() {
     done
 }
 
+# ------------------------------------------------------------------------------------------- a release's packages
+
+# What a release runs, read from its lock files as mybeast/errors-laravel reads them (its src/Packages: a change there
+# is one here): each package's name and version, whether the app asks for it itself and whether it is only for
+# development - never where it came from. awk and grep, nothing else: an awk program here has no apostrophe in it,
+# no {n,m}, no [:class:], and gsub never writes a backslash (macOS's awk and mawk read those differently).
+
+# Every value of a JSON file, one a line: the keys that lead to it - an array's index from 0 - and the value, joined
+# by tabs. A string value starts with a quote (its \" \\ and \/ read, any other escape kept as it is); true, false,
+# null and a number as they are; where an object or an array starts, its keys and { or [. grep cuts the file into
+# JSON's tokens first, whatever its layout. A file that is not one JSON object or array ends with a line "!".
+json_paths() { # $1 file
+    { LC_ALL=C grep -oE '"([^"\\[:cntrl:]]|\\.)*"|[][{}:,]|true|false|null|-?[0-9][-+.eE0-9]*|[^[:space:]]' "$1" || true; } |
+        LC_ALL=C awk '
+            function unq(s,    out, i, n, c) {
+                s = substr(s, 2, length(s) - 2)
+                if (index(s, "\\") == 0) return s
+                out = ""
+                n = length(s)
+                for (i = 1; i <= n; i++) {
+                    c = substr(s, i, 1)
+                    if (c == "\\" && i < n) {
+                        i++
+                        c = substr(s, i, 1)
+                        if (c != "\"" && c != "\\" && c != "/") c = "\\" c
+                    }
+                    out = out c
+                }
+                return out
+            }
+            function at(    p, i) { p = ""; for (i = 1; i <= d; i++) p = p k[i] "\t"; return p }
+            function value() {
+                if (want != "v" || d == 0) { bad = 1; return 0 }
+                if (t[d] == "[") k[d]++
+                first = 0
+                want = ","
+                return 1
+            }
+            BEGIN { want = "v" }
+            bad { next }
+            {
+                c = substr($0, 1, 1)
+                if (c == "{" || c == "[") {
+                    if (done || want != "v") { bad = 1; next }
+                    if (d > 0) { if (t[d] == "[") k[d]++; print at() c }
+                    d++
+                    t[d] = c
+                    k[d] = (c == "[") ? -1 : ""
+                    want = (c == "{") ? "k" : "v"
+                    first = 1
+                    next
+                }
+                if (c == "}" || c == "]") {
+                    open = (c == "}") ? "{" : "["
+                    if (d == 0 || t[d] != open || !(want == "," || (first && want == (c == "}" ? "k" : "v")))) { bad = 1; next }
+                    d--
+                    want = ","
+                    first = 0
+                    if (d == 0) done = 1
+                    next
+                }
+                if (c == ",") {
+                    if (want != "," || d == 0) { bad = 1; next }
+                    want = (t[d] == "{") ? "k" : "v"
+                    next
+                }
+                if (c == ":") {
+                    if (want != ":") { bad = 1; next }
+                    want = "v"
+                    next
+                }
+                if (c == "\"" && length($0) >= 2) {
+                    if (want == "k") { k[d] = unq($0); want = ":"; first = 0; next }
+                    if (value()) print at() "\"" unq($0)
+                    next
+                }
+                if ($0 == "true" || $0 == "false" || $0 == "null" || $0 ~ /^-?[0-9]/) {
+                    if (value()) print at() $0
+                    next
+                }
+                bad = 1
+            }
+            END { if (bad || !done) print "!" }'
+}
+
+# A manifest's sections, one name a line: package.json's dependencies, devDependencies, optionalDependencies and
+# peerDependencies, composer.json's require and require-dev. Nothing for a file that is not there or not JSON.
+manifest() { # $1 file → section<TAB>name<TAB>range
+    [ -f "$1" ] || return 0
+    json_paths "$1" | LC_ALL=C awk -F '\t' '
+        $0 == "!" { bad = 1; next }
+        NF == 3 && ($1 == "dependencies" || $1 == "devDependencies" || $1 == "optionalDependencies" || $1 == "peerDependencies" || $1 == "require" || $1 == "require-dev") {
+            out[++n] = $1 "\t" $2 "\t" (substr($3, 1, 1) == "\"" ? substr($3, 2) : "")
+        }
+        END { if (!bad) for (i = 1; i <= n; i++) print out[i] }'
+}
+
+# Each kind of lock: name<TAB>version<TAB>direct<TAB>dev a line (1 or 0), and on the error output why a file cannot
+# be read, ending 1. $2 is 1 for the development packages too.
+
+# composer.lock: its packages, and its packages-dev with $2; what composer.json beside it asks for is direct; a
+# branch's version with the start of its commit.
+composer_lock() { # $1 file, $2 dev
+    manifest "$(dirname "$1")/composer.json" >"$WORK/asked"
+    json_paths "$1" | LC_ALL=C awk -F '\t' -v dev="$2" -v asked="$WORK/asked" '
+        BEGIN {
+            while ((getline line < asked) > 0) {
+                split(line, m, "\t")
+                if (m[1] == "require" || m[1] == "require-dev") want[tolower(m[2])] = 1
+            }
+        }
+        $0 == "!" { bad = 1; next }
+        NF == 2 && $1 == "packages" { has = ($2 == "{" || $2 == "["); next }
+        $1 == "packages" || ($1 == "packages-dev" && dev == 1) {
+            k = $1 SUBSEP $2
+            if (NF == 4 && $3 == "name" && substr($4, 1, 1) == "\"") name[k] = tolower(substr($4, 2))
+            else if (NF == 4 && $3 == "version" && substr($4, 1, 1) == "\"") ver[k] = substr($4, 2)
+            else if (NF == 5 && ($3 == "source" || $3 == "dist") && $4 == "reference" && $5 != "null") ref[k, $3] = substr($5, 1, 1) == "\"" ? substr($5, 2) : "?"
+        }
+        END {
+            if (bad) { print "is not JSON" > "/dev/stderr"; exit 1 }
+            if (!has) { print "has no \"packages\": not a composer.lock" > "/dev/stderr"; exit 1 }
+            for (k in name) {
+                if (!(k in ver)) continue
+                split(k, kk, SUBSEP)
+                v = ver[k]
+                if (substr(v, 1, 4) == "dev-" || (length(v) >= 4 && substr(v, length(v) - 3) == "-dev")) {
+                    r = ((k, "source") in ref) ? ref[k, "source"] : (((k, "dist") in ref) ? ref[k, "dist"] : "")
+                    if (r ~ /^[0-9a-f]+$/ && length(r) >= 7 && length(r) <= 40) v = v " " substr(r, 1, 7)
+                }
+                print name[k] "\t" v "\t" ((name[k] in want) ? 1 : 0) "\t" (kk[1] == "packages-dev" ? 1 : 0)
+            }
+        }'
+}
+
+# package-lock.json and npm-shrinkwrap.json. npm 7 and later (packages): a package is the folder after its last
+# node_modules/, a link none, the root's own lists direct. npm 6 (dependencies, nested): the package.json beside it
+# says what is direct; an alias by its own version, git by its commit, a folder or an address left out.
+npm_lock() { # $1 file, $2 dev
+    manifest "$(dirname "$1")/package.json" >"$WORK/asked"
+    json_paths "$1" | LC_ALL=C awk -F '\t' -v dev="$2" -v asked="$WORK/asked" '
+        function lastat(s, t,    i, j, at) { at = 0; i = 0; while ((j = index(substr(s, i + 1), t)) > 0) { at = i + j; i = at } return at }
+        function addressed(v,    at, hex) {
+            if (substr(v, 1, 4) == "npm:") { at = lastat(v, "@"); return at > 5 ? substr(v, at + 1) : "" }
+            at = lastat(v, "#")
+            if (at) {
+                hex = substr(v, at + 1)
+                if (hex ~ /^[0-9a-f]+$/ && length(hex) >= 7 && length(hex) <= 40) return "git " substr(hex, 1, 7)
+            }
+            if (v == "" || index(v, ":") || index(v, "/")) return ""
+            return v
+        }
+        BEGIN {
+            while ((getline line < asked) > 0) {
+                split(line, m, "\t")
+                if (m[1] != "require" && m[1] != "require-dev") want[m[2]] = 1
+            }
+        }
+        $0 == "!" { bad = 1; next }
+        NF == 2 && $1 == "lockfileVersion" && $2 != "null" { told = 1 }
+        NF == 2 && $1 == "packages" { v2 = ($2 == "{" || $2 == "["); next }
+        NF == 2 && $1 == "dependencies" { v1 = ($2 == "{" || $2 == "["); next }
+        $1 == "packages" {
+            p = $2
+            if (p == "") {
+                if (NF == 5 && ($3 == "dependencies" || $3 == "devDependencies" || $3 == "optionalDependencies" || $3 == "peerDependencies")) root[$4] = 1
+            } else if (NF == 4 && $3 == "version" && substr($4, 1, 1) == "\"") ver[p] = substr($4, 2)
+            else if (NF == 4 && $3 == "dev") only[p] = ($4 == "true")
+            else if (NF == 4 && $3 == "link") link[p] = ($4 == "true")
+            next
+        }
+        $1 == "dependencies" && NF >= 4 && NF % 2 == 0 {
+            for (i = 3; i <= NF - 3; i += 2) if ($i != "dependencies") next
+            chain = $1
+            for (i = 2; i <= NF - 2; i++) chain = chain "\t" $i
+            if ($(NF - 1) == "version" && substr($NF, 1, 1) == "\"") { ver1[chain] = substr($NF, 2); name1[chain] = $(NF - 2); top1[chain] = (NF == 4) }
+            else if ($(NF - 1) == "dev") only1[chain] = ($NF == "true")
+        }
+        END {
+            if (bad) { print "is not JSON" > "/dev/stderr"; exit 1 }
+            if (v2) {
+                for (p in ver) {
+                    at = lastat(p, "node_modules/")
+                    if (!at || link[p] || (only[p] && dev != 1)) continue
+                    name = substr(p, at + 13)
+                    print name "\t" ver[p] "\t" ((at == 1 && (name in root)) ? 1 : 0) "\t" (only[p] ? 1 : 0)
+                }
+                exit 0
+            }
+            if (v1) {
+                for (c in ver1) {
+                    v = addressed(ver1[c])
+                    if (v == "" || (only1[c] && dev != 1)) continue
+                    print name1[c] "\t" v "\t" ((top1[c] && (name1[c] in want)) ? 1 : 0) "\t" (only1[c] ? 1 : 0)
+                }
+                exit 0
+            }
+            if (told) exit 0
+            print "has neither \"packages\" nor \"dependencies\": not a package-lock.json" > "/dev/stderr"
+            exit 1
+        }'
+}
+
+# The block mappings of a lock pnpm or Yarn wrote, as json_paths gives JSON's values: a key that opens a mapping is
+# its keys and {, a value its keys and a quote before it (its own quotes taken off; a flow collection kept as its
+# text). Comments, blank lines and sequences are skipped. Enough for what those tools write; never a YAML reader.
+yaml_paths() { # $1 file
+    LC_ALL=C awk '
+        function closing(s,    q, i, n, c) {
+            q = substr(s, 1, 1)
+            n = length(s)
+            for (i = 2; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (q == "\"" && c == "\\") { i++; continue }
+                if (c == q) {
+                    if (q == "\047" && substr(s, i + 1, 1) == "\047") { i++; continue }
+                    return i
+                }
+            }
+            return 0
+        }
+        function unquote(s,    n, out, i, c) {
+            n = length(s)
+            if (n >= 2 && substr(s, 1, 1) == "\047" && substr(s, n, 1) == "\047") {
+                s = substr(s, 2, n - 2)
+                out = ""
+                for (i = 1; i <= length(s); i++) {
+                    c = substr(s, i, 1)
+                    if (c == "\047" && substr(s, i + 1, 1) == "\047") i++
+                    out = out c
+                }
+                return out
+            }
+            if (n >= 2 && substr(s, 1, 1) == "\"" && substr(s, n, 1) == "\"") {
+                s = substr(s, 2, n - 2)
+                out = ""
+                for (i = 1; i <= length(s); i++) {
+                    c = substr(s, i, 1)
+                    if (c == "\\" && i < length(s)) { i++; c = substr(s, i, 1) }
+                    out = out c
+                }
+                return out
+            }
+            return s
+        }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            trimmed = line
+            sub(/^ +/, "", trimmed)
+            c = substr(trimmed, 1, 1)
+            if (trimmed == "" || c == "#" || c == "-") next
+            indent = length(line) - length(trimmed)
+            s = trimmed
+            sub(/[ \t]+$/, "", s)
+            if (c == "\"" || c == "\047") {
+                e = closing(s)
+                if (!e) next
+                key = unquote(substr(s, 1, e))
+                rest = substr(s, e + 1)
+                sub(/^[ \t]+/, "", rest)
+                if (substr(rest, 1, 1) != ":") next
+                rest = substr(rest, 2)
+            } else {
+                at = index(s, ": ")
+                if (at) { key = substr(s, 1, at - 1); rest = substr(s, at + 2) }
+                else if (substr(s, length(s)) == ":") { key = substr(s, 1, length(s) - 1); rest = "" }
+                else next
+            }
+            sub(/^[ \t]+/, "", rest)
+            sub(/[ \t]+$/, "", rest)
+            while (n > 0 && ind[n] >= indent) n--
+            p = ""
+            for (i = 1; i <= n; i++) p = p keys[i] "\t"
+            if (rest == "") {
+                print p key "\t{"
+                n++
+                ind[n] = indent
+                keys[n] = key
+            } else print p key "\t\"" unquote(rest)
+        }' "$1"
+}
+
+# pnpm-lock.yaml as pnpm 7 to 10 write it (lockfileVersion 5.4, 6.0, 9.0): each package by its name and version, a
+# peer suffix left out; what an importer asks for is direct; a package nothing the app needs leads to is only for
+# development; a link to a folder no package; git by its commit.
+pnpm_lock() { # $1 file, $2 dev
+    yaml_paths "$1" | LC_ALL=C awk -F '\t' -v dev="$2" '
+        function lastat(s, t,    i, j, at) { at = 0; i = 0; while ((j = index(substr(s, i + 1), t)) > 0) { at = i + j; i = at } return at }
+        function before(s, t,    i) { i = index(s, t); return i ? substr(s, 1, i - 1) : s }
+        # name@... with a name that may have a scope, as /^(@[^\/@]+\/)?[^\/@]+@/: sets nm and nv (what follows)
+        function atname(b,    r, pre, s, j) {
+            r = b
+            pre = ""
+            if (substr(r, 1, 1) == "@") {
+                s = index(r, "/")
+                if (s < 3 || index(substr(r, 2, s - 2), "@")) return 0
+                pre = substr(r, 1, s)
+                r = substr(r, s + 1)
+            }
+            j = index(r, "@")
+            if (j < 2 || index(substr(r, 1, j - 1), "/")) return 0
+            nm = pre substr(r, 1, j - 1)
+            nv = substr(r, j + 1)
+            return 1
+        }
+        function key(name, v,    head) {
+            if (v == "" || substr(v, 1, 5) == "link:" || substr(v, 1, 5) == "file:") return ""
+            if (substr(v, 1, 1) == "/") return major >= 9 ? substr(v, 2) : v
+            head = before(v, "(")
+            if (atname(head)) return (major >= 9 ? "" : "/") v
+            if (index(head, "/") || index(head, ":")) return major >= 9 ? name "@" v : v
+            if (major >= 9) return name "@" v
+            if (major >= 6) return "/" name "@" v
+            return "/" name "/" v
+        }
+        function base(k,    at, last, cut) {
+            while (substr(k, 1, 1) == "/") k = substr(k, 2)
+            k = before(k, "(")
+            if (major < 6) {
+                at = lastat(k, "/")
+                last = substr(k, at + 1)
+                cut = index(last, "_")
+                if (cut) k = substr(k, 1, at + cut - 1)
+            }
+            return k
+        }
+        function hex40(s) { return length(s) >= 40 && substr(s, length(s) - 39) ~ /^[0-9a-f]+$/ }
+        # 5.4: scope/name/version or name/version, as /^((?:@[^\/]+\/)?[^\/]+)\/([^\/]+)$/
+        function slashed(b,    parts, n, i) {
+            n = split(b, parts, "/")
+            if (n < 2 || n > 3) return 0
+            for (i = 1; i <= n; i++) if (parts[i] == "") return 0
+            if (n == 3) {
+                if (substr(b, 1, 1) != "@" || length(parts[1]) < 2) return 0
+                nm = parts[1] "/" parts[2]
+                nv = parts[3]
+                return 1
+            }
+            nm = parts[1]
+            nv = parts[2]
+            return 1
+        }
+        function named(b,    at, dir) {
+            nm = ""
+            nv = ""
+            if (major >= 6 && atname(b) && nv != "") {
+            } else if (major < 6 && slashed(b)) {
+            } else if (hex40(b)) {
+                if (!atname(b)) {
+                    at = lastat(b, "/")
+                    if (at) { dir = substr(b, 1, at - 1); nm = substr(dir, lastat(dir, "/") + 1) } else nm = "."
+                }
+                nv = "git " substr(b, length(b) - 39, 7)
+                return 1
+            } else return 0
+            if (index(nv, ":") || index(nv, "/")) {
+                if (!hex40(nv)) return 0
+                nv = "git " substr(nv, length(nv) - 39, 7)
+            }
+            return 1
+        }
+        $1 == "lockfileVersion" && NF == 2 && substr($2, 1, 1) == "\"" { version = substr($2, 2); next }
+        $1 == "importers" && NF == 2 && $2 == "{" { importers = 1; next }
+        $1 == "importers" && ($3 == "dependencies" || $3 == "devDependencies" || $3 == "optionalDependencies") {
+            if (NF == 5 && substr($5, 1, 1) == "\"") spec[$2, $3, $4] = substr($5, 2)
+            else if (NF == 6 && $5 == "version" && substr($6, 1, 1) == "\"") spec[$2, $3, $4] = substr($6, 2)
+            next
+        }
+        $1 == "dependencies" || $1 == "devDependencies" || $1 == "optionalDependencies" {
+            if (NF == 3 && substr($3, 1, 1) == "\"") top[".", $1, $2] = substr($3, 2)
+            else if (NF == 4 && $3 == "version" && substr($4, 1, 1) == "\"") top[".", $1, $2] = substr($4, 2)
+            next
+        }
+        ($1 == "packages" || $1 == "snapshots") && NF >= 3 {
+            if ($1 == "packages" && !($2 in listed)) { listed[$2] = 1; keys[++nk] = $2 }
+            if (NF == 5 && ($3 == "dependencies" || $3 == "optionalDependencies") && substr($5, 1, 1) == "\"") edges[$1, $2] = edges[$1, $2] $4 "\001" substr($5, 2) "\002"
+        }
+        END {
+            if (version == "") { print "has no lockfileVersion: not a pnpm-lock.yaml" > "/dev/stderr"; exit 1 }
+            major = int(version)
+            graph = major >= 9 ? "snapshots" : "packages"
+            if (importers) { for (s in spec) from[s] = spec[s] } else { for (s in top) from[s] = top[s] }
+            for (s in from) {
+                split(s, a, SUBSEP)
+                k = key(a[3], from[s])
+                if (k == "") continue
+                roots = 1
+                asked[base(k)] = 1
+                if (a[2] != "devDependencies") queue[++nq] = k
+            }
+            while (nq > 0) {
+                k = queue[nq--]
+                if (k in seen) continue
+                seen[k] = 1
+                n = split(edges[graph, k], kids, "\002")
+                for (i = 1; i <= n; i++) {
+                    if (kids[i] == "") continue
+                    split(kids[i], kv, "\001")
+                    child = key(kv[1], kv[2])
+                    if (child != "" && !(child in seen)) queue[++nq] = child
+                }
+            }
+            for (k in seen) needed[base(k)] = 1
+            for (i = 1; i <= nk; i++) {
+                b = base(keys[i])
+                if (!named(b)) continue
+                only = roots && !(b in needed)
+                if (only && dev != 1) continue
+                print nm "\t" nv "\t" ((b in asked) ? 1 : 0) "\t" (only ? 1 : 0)
+            }
+        }'
+}
+
+# yarn.lock, Yarn 1 and Yarn 2 and later (__metadata): the package.json beside it says what the app asks for - its
+# devDependencies only for development -, followed through the lock; without one nothing is marked. A workspace or a
+# link (linkType: soft) is no package.
+yarn_lock() { # $1 file, $2 dev
+    local berry=0
+    manifest "$(dirname "$1")/package.json" >"$WORK/asked"
+    # Each entry as lines: N its number and first range, R a range it answers, V its version, S soft, D a dependency.
+    if LC_ALL=C grep -q '^__metadata:' "$1"; then
+        berry=1
+        yaml_paths "$1" | LC_ALL=C awk -F '\t' '
+            NF == 2 && $2 == "{" && $1 != "__metadata" && !($1 in idx) {
+                i = idx[$1] = ++n
+                count = split($1, parts, ",")
+                first = ""
+                for (j = 1; j <= count; j++) {
+                    r = parts[j]
+                    sub(/^[ \t]+/, "", r)
+                    sub(/[ \t]+$/, "", r)
+                    if (r != "" && r != "0") { print "R\t" i "\t" r; if (first == "") first = r }
+                }
+                print "N\t" i "\t" first
+                next
+            }
+            !($1 in idx) { next }
+            NF == 3 && $2 == "version" && substr($3, 1, 1) == "\"" && $3 !~ /-use\.local$/ { print "V\t" idx[$1] "\t" substr($3, 2); next }
+            NF == 3 && $2 == "linkType" && $3 == "\"soft" { print "S\t" idx[$1]; next }
+            NF == 4 && ($2 == "dependencies" || $2 == "optionalDependencies") && substr($4, 1, 1) == "\"" { print "D\t" idx[$1] "\t" $3 "\t" substr($4, 2) }
+        ' >"$WORK/yarn"
+    else
+        LC_ALL=C awk '
+            # A dependency line, as /^"?((?:@[^\/"\s]+\/)?[^"\s]+)"?\s+"?([^"]*)"?$/: sets dn and dr
+            function depline(t,    r, i, n, c) {
+                r = t
+                if (substr(r, 1, 1) == "\"") r = substr(r, 2)
+                n = length(r)
+                i = 1
+                while (i <= n) {
+                    c = substr(r, i, 1)
+                    if (c == "\"" || c == " " || c == "\t") break
+                    i++
+                }
+                if (i == 1) return 0
+                dn = substr(r, 1, i - 1)
+                r = substr(r, i)
+                if (substr(r, 1, 1) == "\"") r = substr(r, 2)
+                c = substr(r, 1, 1)
+                if (c != " " && c != "\t") return 0
+                sub(/^[ \t]+/, "", r)
+                if (substr(r, 1, 1) == "\"") r = substr(r, 2)
+                if (substr(r, length(r)) == "\"") r = substr(r, 1, length(r) - 1)
+                if (index(r, "\"")) return 0
+                dr = r
+                return 1
+            }
+            {
+                line = $0
+                sub(/\r$/, "", line)
+                if (line == "" || substr(line, 1, 1) == "#") next
+                if (substr(line, 1, 1) != " ") {
+                    n++
+                    head = line
+                    sub(/[: ]+$/, "", head)
+                    count = split(head, parts, ",")
+                    first = ""
+                    for (j = 1; j <= count; j++) {
+                        r = parts[j]
+                        sub(/^[ \t"]+/, "", r)
+                        sub(/[ \t"]+$/, "", r)
+                        if (r != "" && r != "0") { print "R\t" n "\t" r; if (first == "") first = r }
+                    }
+                    print "N\t" n "\t" first
+                    section = ""
+                    next
+                }
+                if (n == 0) next
+                trimmed = line
+                sub(/^[ \t]+/, "", trimmed)
+                sub(/[ \t]+$/, "", trimmed)
+                lead = line
+                sub(/^ +/, "", lead)
+                if (length(line) - length(lead) <= 2) {
+                    section = (trimmed == "dependencies:" || trimmed == "optionalDependencies:") ? trimmed : ""
+                    if (trimmed ~ /^version "?[^" \t]+"?$/) {
+                        v = substr(trimmed, 9)
+                        if (substr(v, 1, 1) == "\"") v = substr(v, 2)
+                        if (substr(v, length(v)) == "\"") v = substr(v, 1, length(v) - 1)
+                        print "V\t" n "\t" v
+                    }
+                    next
+                }
+                if (section != "" && depline(trimmed)) print "D\t" n "\t" dn "\t" dr
+            }' "$1" >"$WORK/yarn"
+        if ! LC_ALL=C grep -q '^N' "$WORK/yarn" && ! LC_ALL=C grep -q 'yarn lockfile' "$1"; then
+            printf 'names no package: not a yarn.lock\n' >&2
+            return 1
+        fi
+    fi
+    LC_ALL=C awk -F '\t' -v dev="$2" -v berry="$berry" -v asked="$WORK/asked" '
+        function nameof(r,    j) { j = index(substr(r, 2), "@"); return j ? substr(r, 1, j) : r }
+        # The entries a name and a range lead to, into f[1..nf]: the one whose ranges hold it, else every one of the name.
+        function found(name, range,    t) {
+            nf = 0
+            if ((name "@" range) in by) { f[++nf] = by[name "@" range]; return }
+            if (berry == 1 && range !~ /^[a-z]+:/ && ((name "@npm:" range) in by)) { f[++nf] = by[name "@npm:" range]; return }
+            for (t = 1; t <= count[name]; t++) f[++nf] = named[name, t]
+        }
+        $1 == "N" { n = $2; nm[n] = nameof($3); named[nm[n], ++count[nm[n]]] = n; next }
+        $1 == "R" { by[$3] = $2; next }
+        $1 == "V" { ver[$2] = $3; next }
+        $1 == "S" { soft[$2] = 1; next }
+        $1 == "D" { deps[$2] = deps[$2] $3 "\001" $4 "\002"; next }
+        END {
+            while ((getline line < asked) > 0) {
+                split(line, m, "\t")
+                if (m[1] != "dependencies" && m[1] != "optionalDependencies" && m[1] != "peerDependencies" && m[1] != "devDependencies") continue
+                found(m[2], m[3])
+                for (t = 1; t <= nf; t++) {
+                    told = 1
+                    want[f[t]] = 1
+                    if (m[1] != "devDependencies") queue[++nq] = f[t]
+                }
+            }
+            while (nq > 0) {
+                i = queue[nq--]
+                if (i in needed) continue
+                needed[i] = 1
+                c = split(deps[i], kids, "\002")
+                for (j = 1; j <= c; j++) {
+                    if (kids[j] == "") continue
+                    split(kids[j], kv, "\001")
+                    found(kv[1], kv[2])
+                    for (t = 1; t <= nf; t++) if (!(f[t] in needed)) queue[++nq] = f[t]
+                }
+            }
+            for (i = 1; i <= n; i++) {
+                if (soft[i] || !(i in ver)) continue
+                only = told && !(i in needed)
+                if (only && dev != 1) continue
+                print nm[i] "\t" ver[i] "\t" ((i in want) ? 1 : 0) "\t" (only ? 1 : 0)
+            }
+        }' "$WORK/yarn"
+}
+
+# The release's packages as the body's `packages` (release.schema.json), into $WORK/packages: from the lock files
+# named, else composer.lock and the first front-end lock here. A lock that cannot be read is said and left out. Each
+# package and version once - the app's if either copy says so, only for development if both do -, bounded as the
+# service takes them: 5,000, under 950,000 bytes, the app's own first, then by ecosystem and name; a list cut so says
+# `cut`. Sets LOCKS (the names read, "a and b") and PACKAGES (how many went), and PACKAGES_CUT; no lock read, no file.
+read_packages() { # $1 1: development packages too; then the lock files
+    local dev=$1 file kind eco ecos='' first tab=$'\t' locks=()
+    shift
+    if [ $# -gt 0 ]; then
+        locks=("$@")
+    else
+        [ ! -f composer.lock ] || locks=(composer.lock)
+        for file in package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock; do
+            if [ -f "$file" ]; then
+                locks+=("$file")
+                break
+            fi
+        done
+    fi
+    LOCKS='' PACKAGES=0 PACKAGES_CUT=0
+    rm -f "$WORK/packages"
+    : >"$WORK/entries"
+    for file in ${locks[@]+"${locks[@]}"}; do
+        case ${file##*/} in
+            composer.lock) kind=composer_lock eco=composer ;;
+            package-lock.json | npm-shrinkwrap.json) kind=npm_lock eco=npm ;;
+            pnpm-lock.yaml) kind=pnpm_lock eco=npm ;;
+            yarn.lock) kind=yarn_lock eco=npm ;;
+            *)
+                say "$file: not a lock file this reads (composer.lock, package-lock.json, pnpm-lock.yaml, yarn.lock)"
+                continue
+                ;;
+        esac
+        if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+            say "$file: cannot be read"
+            continue
+        fi
+        if ! "$kind" "$file" "$dev" >"$WORK/one" 2>"$WORK/why"; then
+            say "$file: $(head -1 "$WORK/why")"
+            continue
+        fi
+        LC_ALL=C awk -v e="$eco" '{ print e "\t" $0 }' "$WORK/one" >>"$WORK/entries"
+        case " $ecos " in *" $eco "*) ;; *) ecos="$ecos $eco" ;; esac
+        LOCKS="$LOCKS${LOCKS:+ and }${file##*/}"
+    done
+    [ -n "$LOCKS" ] || return 0
+
+    LC_ALL=C awk -F '\t' -v dropped="$WORK/dropped" '
+        function ok(n, v,    sp, hex) {
+            if (n == "" || length(n) > 214 || n !~ /^[A-Za-z0-9@\/._~*!+-]+$/ || v == "" || length(v) > 64) return 0
+            if (v ~ /^[!-~]+$/) return 1
+            sp = index(v, " ")
+            hex = substr(v, sp + 1)
+            return sp > 1 && substr(v, 1, sp - 1) ~ /^[!-~]+$/ && hex ~ /^[0-9a-f]+$/ && length(hex) >= 7 && length(hex) <= 40
+        }
+        !ok($2, $3) { out++; next }
+        {
+            k = $1 SUBSEP $2 SUBSEP $3
+            if (k in direct) { direct[k] = direct[k] || $4 == 1; only[k] = only[k] && $5 == 1 }
+            else { direct[k] = ($4 == 1); only[k] = ($5 == 1) }
+        }
+        END {
+            for (k in direct) { split(k, p, SUBSEP); print (direct[k] ? 0 : 1) "\t" p[1] "\t" p[2] "\t" p[3] "\t" direct[k] "\t" only[k] }
+            print out + 0 > dropped
+        }' "$WORK/entries" |
+        LC_ALL=C sort -t "$tab" -k1,1 -k2,2 -k3,3 -k4,4 |
+        LC_ALL=C awk -F '\t' -v stat="$WORK/stat" '
+            # As PHP json_encode writes it: \ " and / escaped; a name and a version are printable ASCII.
+            function esc(s,    out, i, n, c) {
+                if (!index(s, "\\") && !index(s, "\"") && !index(s, "/")) return s
+                out = ""
+                n = length(s)
+                for (i = 1; i <= n; i++) {
+                    c = substr(s, i, 1)
+                    if (c == "\\" || c == "\"" || c == "/") out = out "\\"
+                    out = out c
+                }
+                return out
+            }
+            BEGIN { bytes = 64 }
+            {
+                j = "{\"name\":\"" esc($3) "\",\"version\":\"" esc($4) "\"" ($5 == 1 ? ",\"direct\":true" : "") ($6 == 1 ? ",\"dev\":true" : "") "}"
+                if (cut || count >= 5000 || bytes + length(j) + 1 > 950000) { cut = 1; next }
+                bytes += length(j) + 1
+                count++
+                print $2 "\t" $3 "\t" $4 "\t" j
+            }
+            END { print (count + 0) "\t" (cut + 0) > stat }' |
+        LC_ALL=C sort -t "$tab" -k1,1 -k2,2 -k3,3 >"$WORK/kept"
+
+    if [ "$(cat "$WORK/dropped")" != 0 ]; then
+        say "$(cat "$WORK/dropped") package(s) left out: a name or a version the service does not take"
+    fi
+    PACKAGES=$(cut -f1 "$WORK/stat")
+    PACKAGES_CUT=$(cut -f2 "$WORK/stat")
+    {
+        printf '{'
+        first=1
+        for eco in $ecos; do
+            [ $first = 1 ] || printf ','
+            first=0
+            printf '"%s":[' "$eco"
+            LC_ALL=C awk -F '\t' -v e="$eco" '$1 == e { printf "%s%s", (n++ ? "," : ""), $4 }' "$WORK/kept"
+            printf ']'
+        done
+        if [ "$dev" = 1 ]; then
+            printf ',"dev":['
+            first=1
+            for eco in $ecos; do
+                [ $first = 1 ] || printf ','
+                first=0
+                printf '"%s"' "$eco"
+            done
+            printf ']'
+        fi
+        [ "$PACKAGES_CUT" = 0 ] || printf ',"cut":true'
+        printf '}'
+    } >"$WORK/packages"
+}
+
+# What the service made of the list, as mybeast/errors-laravel's release command says it.
+packages_said() { # $1 the answer
+    local inner first before compared changed up down added removed other major parts='' line re='"packages" *: *\{([^{}]*)\}'
+    [[ $1 =~ $re ]] || return 0
+    inner=${BASH_REMATCH[1]}
+    first=$(said_field first "$inner")
+    before=$(said_field before "$inner")
+    before=${before#\"}
+    before=${before%\"}
+    compared=$(said_field compared "$inner")
+    changed=$(said_field changed "$inner")
+    up=$(said_field up "$inner")
+    down=$(said_field down "$inner")
+    added=$(said_field added "$inner")
+    removed=$(said_field removed "$inner")
+    other=$(said_field other "$inner")
+    major=$(said_field major "$inner")
+    if [ "$first" = false ]; then
+        line='this release sent its list here before; that one stays.'
+    elif [ -z "$before" ] || [ "$before" = null ]; then
+        line='the first list here, nothing to compare with yet.'
+    elif [ "$compared" != true ]; then
+        line="$before, live before it, sent no list of the same kind: nothing compared."
+    elif [ "${changed:-0}" = 0 ]; then
+        line="none changed since $before."
+    else
+        [ "${up:-0}" = 0 ] || parts="$parts, $up up"
+        [ "${down:-0}" = 0 ] || parts="$parts, $down down"
+        [ "${added:-0}" = 0 ] || parts="$parts, $added added"
+        [ "${removed:-0}" = 0 ] || parts="$parts, $removed removed"
+        [ "${other:-0}" = 0 ] || parts="$parts, $other otherwise"
+        [ "${major:-0}" = 0 ] || parts="$parts; $major a major step"
+        parts=${parts#, }
+        line="$changed changed since $before (${parts#; })."
+    fi
+    printf 'Packages: %s\n' "$line"
+}
+
+said_field() { # $1 name, $2 a JSON object's inside: the value as it stands (a string in its quotes)
+    local re="\"$1\" *: *(\"[^\"]*\"|[a-z0-9]+)"
+    if [[ $2 =~ $re ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
+}
+
+release() {
+    local version=${MYBEAST_ERRORS_RELEASE:-} env=production dev=0 with=1 dry=0 out=1 code notified=0 message
+    local re_n='"notified" *: *([0-9]+)' re_m='"message" *: *"(([^"\\]|\\.)*)"' locks=()
+    expand_args "$@"
+    set -- ${A[@]+"${A[@]}"}
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --release) value "$1" $#; version=$2; shift 2 ;;
+            --env) value "$1" $#; env=$2; shift 2 ;;
+            --lock) value "$1" $#; locks+=("$2"); shift 2 ;;
+            --dev) dev=1; shift ;;
+            --no-packages) with=0; shift ;;
+            --dry-run) dry=1; shift ;;
+            --json) JSON=1; shift ;;
+            -h | --help) help_for release; exit 0 ;;
+            *) wrong "release does not take $1" ;;
+        esac
+    done
+    [ -n "$version" ] || wrong "release needs --release VERSION (or MYBEAST_ERRORS_RELEASE)"
+    [[ $version =~ ^[A-Za-z0-9._+-]{1,64}$ ]] || wrong "a release is 1 to 64 letters, digits, dots, _, + and -: $version"
+    [[ $env =~ ^[a-z0-9_-]{1,32}$ ]] || wrong "an environment is 1 to 32 small letters, digits, _ and -: $env"
+    if [ $with = 0 ] && { [ ${#locks[@]} -gt 0 ] || [ $dev = 1 ]; }; then
+        wrong "--no-packages reads no lock: leave out --lock and --dev"
+    fi
+    # What this command says goes with the answer, or beside it when the answer is the output.
+    if [ "$JSON" = 1 ] || [ $dry = 1 ]; then out=2; fi
+
+    if [ $dry = 1 ]; then
+        work
+    else
+        settings secret
+        case $KEY in ak_*) die "a release needs the project's server secret (sk_….…, MYBEAST_ERRORS_SECRET), not an agent key" ;; esac
+    fi
+
+    if [ $with = 1 ]; then
+        read_packages "$dev" ${locks[@]+"${locks[@]}"}
+        if [ -z "$LOCKS" ]; then
+            printf 'No lock file read: the release goes without its packages.\n' >&"$out"
+        elif [ "$PACKAGES_CUT" = 1 ]; then
+            printf '%s package(s) from %s - the first %s: the service takes no more.\n' "$PACKAGES" "$LOCKS" "$PACKAGES" >&"$out"
+        else
+            printf '%s package(s) from %s.\n' "$PACKAGES" "$LOCKS" >&"$out"
+        fi
+    fi
+    {
+        printf '{"version":"%s","environment":"%s"' "$version" "$env"
+        if [ -f "$WORK/packages" ]; then
+            printf ',"packages":'
+            cat "$WORK/packages"
+        fi
+        printf '}'
+    } >"$WORK/body"
+
+    if [ $dry = 1 ]; then
+        cat "$WORK/body"
+        printf '\n'
+        return 0
+    fi
+
+    code=$(JSON=1 api POST /api/v1/releases "$WORK/answer" --header 'Content-Type: application/json' --data-binary "@$WORK/body")
+    # A list the service, or what stands before it, does not take left the release as it was: again without it.
+    if [ -f "$WORK/packages" ] && { [ "$code" = 413 ] || { [ "$code" = 422 ] && grep -q '"field" *: *"packages"' "$WORK/answer"; }; }; then
+        message=''
+        if [[ $(printable "$WORK/answer") =~ $re_m ]]; then message=${BASH_REMATCH[1]//\\\//\/}; fi
+        say "the service took no package list (${message:-it answered $code}); the release goes without it"
+        printf '{"version":"%s","environment":"%s"}' "$version" "$env" >"$WORK/body"
+        code=$(JSON=1 api POST /api/v1/releases "$WORK/answer" --header 'Content-Type: application/json' --data-binary "@$WORK/body")
+    fi
+    [ "$code" = 200 ] || fail "$(said "$code" "$WORK/answer")"
+
+    if [ "$JSON" = 1 ]; then
+        cat "$WORK/answer"
+        printf '\n'
+        return 0
+    fi
+    if [[ $(printable "$WORK/answer") =~ $re_n ]]; then notified=${BASH_REMATCH[1]}; fi
+    printf '%s is live in %s; %s person(s) to be told an issue is fixed.\n' "$version" "$env" "$notified"
+    packages_said "$(printable "$WORK/answer")"
+}
+
 MODE=${1:-}
 case $MODE in
     status) shift; status "$@" ;;
@@ -608,6 +1442,7 @@ case $MODE in
     snooze) shift; snooze "$@" ;;
     note) shift; note "$@" ;;
     gate) shift; gate "$@" ;;
+    release) shift; release "$@" ;;
     -h | --help | help | '') usage ;;
     -v | --version) printf '%s %s\n' "$SELF" "$VERSION" ;;
     *) wrong "unknown command $MODE" ;;
