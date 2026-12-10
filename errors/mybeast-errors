@@ -8,7 +8,7 @@
 #   mybeast-errors reopen ISSUE
 #   mybeast-errors snooze ISSUE [--hours 24]
 #   mybeast-errors note ISSUE "text"
-#   mybeast-errors gate --release V [--env production] [--minutes 30] [--wait] [--json]
+#   mybeast-errors gate --release V [--env production] [--minutes 30] [--wait] [--staging] [--json]
 #   mybeast-errors release --release V [--env production] [--lock FILE]... [--dev] [--no-packages] [--dry-run] [--json]
 #
 # Reads MYBEAST_ERRORS_URL (default https://services.my-beast.com/errors) and MYBEAST_ERRORS_KEY (an agent key, ak_….…,
@@ -18,8 +18,9 @@
 # to curl on its standard input, never on its command line. The service is asked for plain text, and answers with
 # the first line for this command and the rest for you; --json asks for JSON and prints it as it came.
 #
-# Exit codes: 0 done (a gate: clean), 1 a gate: broken, 2 its own refusals (a wrong call, no settings), 3 the service
-# could not be asked or refused, 4 a gate: early or unheard.
+# Exit codes: 0 done (a gate: clean), 1 a gate: broken (with --staging: or what the release made before production is
+# still open there), 2 its own refusals (a wrong call, no settings), 3 the service could not be asked or refused, 4 a
+# gate: early or unheard.
 
 set -euo pipefail
 
@@ -53,7 +54,7 @@ $SELF $VERSION - read and triage a project's issues in My Beast Errors, and ask 
   $SELF reopen ISSUE
   $SELF snooze ISSUE [--hours N]
   $SELF note ISSUE TEXT
-  $SELF gate --release V [--env NAME] [--minutes N] [--wait] [--json]
+  $SELF gate --release V [--env NAME] [--minutes N] [--wait] [--staging] [--json]
   $SELF release --release V [--env NAME] [--lock FILE]... [--dev] [--no-packages] [--dry-run] [--json]
 
 ISSUE is an issue's id (a UUID); show takes an event's reference (8 hex) too.
@@ -126,13 +127,17 @@ EOF
             ;;
         gate)
             cat <<EOF
-$SELF gate --release V [--env NAME] [--minutes N] [--wait] [--json]
+$SELF gate --release V [--env NAME] [--minutes N] [--wait] [--staging] [--json]
   Asks whether a release is clean in an environment: the first --minutes (5 to 720, 30) after it went live there.
   Ends 0 when it is clean, 1 when it is broken (an issue first seen in it, one that came back in it, or a known
   one firing far faster in it), 4 when it is early (nothing wrong so far, and time to go) or unheard (no app spoke
   at this release since it went live: Errors cannot vouch for it).
   --wait      asks again every 30 seconds until it is clean or broken. An unheard release is waited for 10
               minutes, then the command ends 4. A failed call is tried again 5 times in a row, then it ends 3.
+  --staging   ends 1 as well while an issue the release made where it ran before production (staging, by the
+              project's environments) is still open there and production never had it - whatever --env is asked
+              about, at once with --wait too. The answer lists them under "Before production", with how much
+              that environment heard of the release: few requests there prove little.
   --json      prints the service's last answer as it came
   A server secret may ask the gate, so a deploy that holds one needs no other key.
 EOF
@@ -544,8 +549,9 @@ note() {
 }
 
 gate() {
-    local release='' env='' minutes='' wait=0 query path code line verdict left=0 fails=0 every unheard_for body
+    local release='' env='' minutes='' wait=0 staging=0 open=0 query path code line verdict left=0 fails=0 every unheard_for body
     local unheard_since=-1 said_at=-1000 now re_v='"verdict" *: *"([a-z]+)"' re_l='"seconds_left" *: *([0-9]+)'
+    local re_o='"still_open" *: *([0-9]+)'
     expand_args "$@"
     set -- ${A[@]+"${A[@]}"}
     while [ $# -gt 0 ]; do
@@ -554,6 +560,7 @@ gate() {
             --env) value "$1" $#; env=$2; shift 2 ;;
             --minutes) value "$1" $#; number "$1" "$2" 5 720; minutes=$2; shift 2 ;;
             --wait) wait=1; shift ;;
+            --staging) staging=1; shift ;;
             --json) JSON=1; shift ;;
             -h | --help) help_for gate; exit 0 ;;
             *) wrong "gate does not take $1" ;;
@@ -588,16 +595,38 @@ gate() {
         [ "$code" = 200 ] || fail "$(said "$code" "$WORK/answer")"
 
         verdict=''
+        open=0
         if [ "$JSON" = 1 ]; then
             body=$(cat "$WORK/answer")
             if [[ $body =~ $re_v ]]; then verdict=${BASH_REMATCH[1]}; fi
             if [[ $body =~ $re_l ]]; then left=${BASH_REMATCH[1]}; fi
+            if [[ $body =~ $re_o ]]; then open=${BASH_REMATCH[1]}; fi
         else
             line=$(first_line health)
             # shellcheck disable=SC2086
             set -- $line
             verdict=${2:-}
             left=${3:-0}
+            # The fourth word is there only when it is above 0: how many issues the release made before production
+            # are still open there with production never having had them.
+            open=${4:-0}
+        fi
+        [[ $open =~ ^[0-9]{1,9}$ ]] || open=0
+
+        # --staging: what the release made before production decides first, whatever this environment's verdict is -
+        # waiting changes nothing about it.
+        if [ $staging = 1 ] && [ "$open" -gt 0 ]; then
+            case $verdict in
+                clean | broken | early | unheard)
+                    show_answer
+                    if [ "$open" = 1 ]; then
+                        say "1 issue $release made before production is still open there, and production never had it (--staging)"
+                    else
+                        say "$open issues $release made before production are still open there, and production never had them (--staging)"
+                    fi
+                    exit 1
+                    ;;
+            esac
         fi
 
         case $verdict in

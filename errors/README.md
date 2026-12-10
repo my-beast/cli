@@ -44,7 +44,7 @@ mybeast-errors resolve <issue id> [--note "why"]
 mybeast-errors reopen <issue id>
 mybeast-errors snooze <issue id> [--hours 24]
 mybeast-errors note <issue id> "text"
-mybeast-errors gate --release V [--env production] [--minutes 30] [--wait] [--json]
+mybeast-errors gate --release V [--env production] [--minutes 30] [--wait] [--staging] [--json]
 mybeast-errors release --release V [--env production] [--lock FILE]... [--dev] [--no-packages] [--dry-run] [--json]
 ```
 
@@ -138,6 +138,20 @@ mybeast-errors gate --release "$RELEASE" --env production --minutes 30 --wait &&
 If the gate ends 1, the release is broken and the script stops. If it ends 4, Errors has not heard the release (or
 the 10 minutes are not over); the script stops there too, and a person looks.
 
+A release usually runs on staging before production gets it. With `--staging` the gate also ends 1 while an issue
+the release made there is still open and production never had it, whatever `--env` it is asked about:
+
+```bash
+make release:staging
+mybeast-errors release --release "$RELEASE" --env staging
+mybeast-errors gate --release "$RELEASE" --env staging --wait --staging && make release:production
+```
+
+The answer lists those issues under "Before production", with how much staging heard of the release ("Staging heard
+14 requests of r-5: that's thin…"): few requests there prove little, so a gate that passes after them says little
+too. Which environments come before production is the project's own list, and Errors' settings can change it.
+Resolve or ignore an issue on staging, and it no longer holds the gate.
+
 ## For a coding agent
 
 ```bash
@@ -159,7 +173,7 @@ claude mcp add --transport http mybeast-errors https://services.my-beast.com/err
 | Code | Means |
 |---|---|
 | 0 | done (a gate: clean) |
-| 1 | a gate: broken |
+| 1 | a gate: broken; with `--staging`, also what the release made before production and is still open there |
 | 2 | its own refusals: a wrong call, no key, a config file others can read, an agent key for a release |
 | 3 | the service could not be asked, or refused (a key it does not know, an unknown issue, a change after the subscription ended) |
 | 4 | a gate: early or unheard |

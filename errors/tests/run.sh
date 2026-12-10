@@ -196,6 +196,48 @@ check 'gate --json broken ends 1' same "$(code_of cli gate --release r1 --json)"
 printf 'early\n' >"$ROOT/state/health"; rm -f "$ROOT/state/health-at"
 check 'gate --json early ends 4' same "$(code_of cli gate --release r1 --json)" 4
 
+# --- the gate with --staging: what the release made before production gets it
+fresh
+printf '2\n' >"$ROOT/state/staging"
+out=$(cli gate --release r1 2>"$ROOT/err")
+check 'without --staging, what staging made decides nothing' same "$?" 0
+check 'but the answer says it' has "$out" 'Before production - r1 on staging: 2 issues production never had. Staging heard 14 requests of r1'
+check 'and names the issues' has "$out" 'CouponGone: The coupon is gone (2 events on staging) - production never had it'
+check 'the number on the first line is not printed' lacks "$out" 'health clean'
+out=$(cli gate --release r1 --staging 2>"$ROOT/err")
+check 'with --staging a clean release ends 1 while they are open' same "$?" 1
+check 'it prints the answer all the same' has "$out" 'Before production - r1 on staging: 2 issues production never had.'
+check 'and says why it ended so' same "$(cat "$ROOT/err")" 'mybeast-errors: 2 issues r1 made before production are still open there, and production never had them (--staging)'
+printf '1\n' >"$ROOT/state/staging"
+cli gate --release r1 --staging >/dev/null 2>"$ROOT/err"
+check 'one issue is said as one' same "$(cat "$ROOT/err")" 'mybeast-errors: 1 issue r1 made before production is still open there, and production never had it (--staging)'
+for v in broken early unheard; do
+    printf '%s\n' "$v" >"$ROOT/state/health"
+    rm -f "$ROOT/state/health-at"
+    check "--staging ends 1 for a release that is $v too" same "$(code_of cli gate --release r1 --staging)" 1
+done
+printf 'early\n' >"$ROOT/state/health"
+rm -f "$ROOT/state/health-at" "$ROOT/state/requests"
+check '--staging with --wait ends 1 at once' same "$(code_of cli gate --release r1 --wait --staging)" 1
+check 'after one call' same "$(calls 'GET /api/v1/releases')" 1
+rm -f "$ROOT/state/health" "$ROOT/state/health-at"
+out=$(cli gate --release r1 --staging --json 2>/dev/null)
+check '--staging --json reads the number in the body' same "$?" 1
+check 'and prints the body as it came' has "$out" '"before_production":{"still_open":1,'
+check 'without --staging --json ends as the verdict does' same "$(code_of cli gate --release r1 --json)" 0
+printf '0\n' >"$ROOT/state/staging"
+out=$(cli gate --release r1 --staging 2>"$ROOT/err")
+check 'none open: --staging ends as the verdict does' same "$?" 0
+check 'the answer says how thin staging was' has "$out" 'Before production - r1 on staging: no issue production never had. Staging heard 14 requests of r1'
+check 'and the command adds nothing' same "$(cat "$ROOT/err")" ''
+printf 'early\n' >"$ROOT/state/health"
+rm -f "$ROOT/state/health-at"
+check 'none open and early: 4, as ever' same "$(code_of cli gate --release r1 --staging)" 4
+rm -f "$ROOT/state/health" "$ROOT/state/health-at" "$ROOT/state/staging"
+check 'a project with nothing before production: --staging ends as the verdict does' same "$(code_of cli gate --release r1 --staging)" 0
+check 'and --json too' same "$(code_of cli gate --release r1 --staging --json)" 0
+check 'gate --help says what --staging does' has "$(cli gate --help)" '--staging   ends 1 as well while an issue the release made where it ran before production'
+
 # --- the gate with --wait
 fresh
 printf 'early\nearly\nclean\n' >"$ROOT/state/health"

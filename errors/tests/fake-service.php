@@ -15,6 +15,9 @@ declare(strict_types=1);
  *   unknown    the issue is unknown: 404
  *   health     the verdicts a health call answers with, one a line, each call the next (the last one stays):
  *              clean, broken, early or unheard
+ *   staging    the release ran on staging first: how many issues it made there are still open with production
+ *              never having had them (a number; 0: it made none). Absent, the project has no environment before
+ *              production, and the answer says nothing of it
  *   empty      the issue list is empty
  *   more       the issue list says there is another page
  *   refuse-list   a release's call with packages answers 422 on `packages`, as the service does a list it won't take
@@ -174,11 +177,35 @@ if ($method === 'GET' && preg_match('#^/api/v1/releases/([^/]+)/health$#', $path
         'unheard' => 'Errors has not heard r1 in production: no check-in named it, no error of its came, no deploy said it went live. It cannot say the release is clean.',
     };
     $new = $broken ? [['id' => $id, 'title' => 'RuntimeException: Resend rate limit', 'level' => 'error', 'events' => 12, 'people' => 3, 'url' => $issue['url']]] : [];
+
+    // What the release made before production, as the service says it beside the verdict: the first line's fourth
+    // word is the number still open, there only when it is above 0.
+    $before = ['still_open' => 0, 'words' => null, 'environments' => []];
+    $beforeLines = '';
+    if (is_file("$state/staging")) {
+        $open = (int) file_get_contents("$state/staging");
+        $made = [];
+        for ($i = 1; $i <= $open; $i++) {
+            $made[] = ['id' => substr($id, 0, -1).$i, 'title' => 'CouponGone: The coupon is gone', 'level' => 'error', 'status' => 'unresolved', 'events' => 2, 'first_seen' => '2026-12-01T09:10:00Z', 'first_release' => 'r1', 'url' => $issue['url'], 'production' => null];
+        }
+        $said = 'r1 on staging: '.($open === 0 ? 'no issue' : ($open === 1 ? '1 issue' : "$open issues")).' production never had. Staging heard 14 requests of r1: that\'s thin, so no '.($open === 0 ? '' : 'other ').'new issue there proves little. Errors hasn\'t heard r1 in production yet.';
+        $before = ['still_open' => $open, 'words' => $said, 'environments' => [[
+            'environment' => 'staging', 'release' => 'r1', 'order' => 'list', 'began' => '2026-12-01T09:00:00Z',
+            'heard' => ['counted' => true, 'requests' => 14, 'runs' => 0, 'thin' => true], 'issues' => $made, 'carried' => [],
+            'never_in_production' => $open, 'arrived' => 0, 'in_production' => null, 'words' => $said,
+        ]]];
+        $beforeLines = "\nBefore production - $said";
+        foreach ($made as $one) {
+            $beforeLines .= "\n{$one['id']}  {$one['title']} (2 events on staging) - production never had it";
+        }
+    }
+
     $answer(200, [
         'release' => urldecode($m[1]), 'environment' => $_GET['environment'] ?? 'production', 'verdict' => $verdict,
         'from' => '2026-12-01T10:15:00Z', 'until' => '2026-12-01T10:45:00Z', 'seconds_left' => $left,
-        'heard' => $verdict === 'unheard' ? null : '2026-12-01T10:15:00Z', 'new' => $new, 'regressed' => [], 'worse' => [], 'events' => 3, 'people' => 0, 'words' => $words,
-    ], "health $verdict $left\n$words".($broken ? "\n$id  RuntimeException: Resend rate limit (12 events, 3 people)" : ''));
+        'heard' => $verdict === 'unheard' ? null : '2026-12-01T10:15:00Z', 'new' => $new, 'regressed' => [], 'worse' => [], 'events' => 3, 'people' => 0,
+        'before_production' => $before, 'words' => $words,
+    ], "health $verdict $left".($before['still_open'] > 0 ? ' '.$before['still_open'] : '')."\n$words".($broken ? "\n$id  RuntimeException: Resend rate limit (12 events, 3 people)" : '').$beforeLines);
 }
 
 $refuse(404, 'no such route in the fake');

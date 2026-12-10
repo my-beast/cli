@@ -8,6 +8,9 @@
   2+), what the app asks for itself marked, development packages only with `--dev` -, so an issue it brings names
   the packages it changed. For any app, a Node one too; read with grep and awk as `mybeast/errors-laravel` reads
   them. Takes the server secret from `MYBEAST_ERRORS_SECRET`, as the SDKs do. `--dry-run` shows what would go.
+- `mybeast-errors gate --staging`: the gate ends 1 as well while an issue the release made where it ran before
+  production (staging) is still open there and production never had it, whatever `--env` is asked about. The answer
+  lists them under "Before production", with how much that environment heard of the release.
 
 ## 0.3.0 - 2026-11-17
 
