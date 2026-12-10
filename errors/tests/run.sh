@@ -427,9 +427,16 @@ check 'plain http elsewhere' has "$(URL_NOW='http://example.com' cli status 2>&1
 # 10.12.2026 http://localhost.example.com, http://127.0.0.1.example.com and http://shop.test.example.com passed). What
 # need not reach the stand-in goes through a proxy that is not there: should the rule let one by, nothing leaves.
 nowhere() { http_proxy='http://127.0.0.1:1' no_proxy='' NO_PROXY='' cli "$@"; }
-for url in "http://localhost:$PORT" "http://localhost:$PORT/" "http://app.localhost:$PORT"; do
+for url in "http://localhost:$PORT" "http://localhost:$PORT/"; do
     check "plain http to $url" has "$(URL_NOW=$url cli status 2>&1)" 'Connected to qplet/manage'
 done
+# A .localhost name is this machine's, but curl must find it: a newer one answers it itself (8.5 does), Ubuntu 22.04's
+# 7.81 asks the resolver, which in a container knows no such name (curl's 6, "Could not resolve host"). There the rule
+# must still let the address by, and the command say it could not reach it. Asked on port 1, not the stand-in's.
+named='Connected to qplet/manage'
+curl --silent --output /dev/null --max-time 10 'http://app.localhost:1/'
+[ $? != 6 ] || named='could not reach'
+check "plain http to http://app.localhost:$PORT" has "$(URL_NOW="http://app.localhost:$PORT" cli status 2>&1)" "$named"
 for url in http://localhost http://localhost/errors "http://127.0.0.1:$PORT/errors" http://127.0.0.1 \
     http://app.localhost/errors http://shop.test http://shop.test:8000 http://my_shop.test/errors; do
     check "plain http to $url" has "$(URL_NOW=$url nowhere status 2>&1)" 'could not reach'
