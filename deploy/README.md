@@ -13,7 +13,7 @@ chmod +x ~/.local/bin/mybeast-deploy   # anywhere on your PATH; checking the dow
 ## Settings
 
 `MYBEAST_DEPLOYS_URL` (`https://services.my-beast.com/deploys`) and
-`MYBEAST_DEPLOYS_KEY` (a server key: the project's Settings → Server keys, shown once; or the one id put in Secrets),
+`MYBEAST_DEPLOYS_KEY` (a server key: the project's Settings → Deploys keys, shown once; or the one id put in Secrets),
 exported or in `~/.config/mybeast/deploys.env` (`MYBEAST_DEPLOYS_CONFIG` names another file). The file is read, never
 sourced, and refused when others can read it (`chmod 600`). The key goes to curl on its standard input, never on its
 command line, and never to the command it runs.
@@ -46,9 +46,10 @@ mybeast-deploy status --app shop --env staging
   to the service every 2 s (colours and all; the service shows it plain). A batch whose answer is lost is sent again
   and kept once.
 - **Ctrl-C** goes to the command, as always: its own clean-up runs, and the deploy is reported as stopped.
-- **The service down** never stops a deploy: it runs unreported (or reported in part), and mybeast-deploy says so; a
-  log that did not all arrive is kept in `$TMPDIR/mybeast-deploy-<id>.log`. A deploy whose end was never reported is
-  marked lost after 10 minutes.
+- **The service down** never stops a deploy whose command follows `--`. Without one, mybeast-deploy cannot read the
+  app's own command, and stops with exit code 2 before running anything. Otherwise the deploy runs unreported (or
+  reported in part), and mybeast-deploy says so; a log that did not all arrive is kept in
+  `$TMPDIR/mybeast-deploy-<id>.log`. A deploy whose end was never reported is marked lost after 10 minutes.
 - It ends with the command's own exit code (2 for its own refusals). The command gets `MYBEAST_DEPLOY_ID` and
   `MYBEAST_DEPLOY_PAGE` (the deploy's page), never `MYBEAST_DEPLOYS_KEY`. A secret-looking value on the command line
   (`DEPLOY_PASSWORD=…`, `--token=…`) is not sent.

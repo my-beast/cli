@@ -9,14 +9,16 @@
 #                      [--timeout SECONDS] [--check] -- COMMAND [ARGS...]
 #
 # Reads MYBEAST_DEPLOYS_URL (e.g. https://services.my-beast.com/deploys) and MYBEAST_DEPLOYS_KEY (sk_….…, made in the
-# project's Settings → Server keys), from the environment or from ~/.config/mybeast/deploys.env. Bash and curl,
+# project's Settings → Deploys keys), from the environment or from ~/.config/mybeast/deploys.env. Bash and curl,
 # nothing else; bash 3.2 (macOS) and up. The key goes to curl on its standard input, never on its command line, and
 # never to the command it runs.
 #
 # The command keeps the terminal: its prompts (a deploy password, "type production") work as they always did. Its
 # output goes to the terminal at once and, through a log file, to the service every 2 s; a batch the service did not
-# take is sent again, and nothing is kept twice. The service being down never stops a deploy: it runs, unreported or
-# reported in part, and mybeast-deploy says so. It ends with the command's own exit code.
+# take is sent again, and nothing is kept twice. The service being down never stops a deploy whose command follows --.
+# Without one, mybeast-deploy cannot read the app's own command, and stops with exit code 2 before running anything.
+# Otherwise the deploy runs, unreported or reported in part, and mybeast-deploy says so. It ends with the command's
+# own exit code.
 #
 # job is for cron, every minute, on the app's own server, with a key of its own (MYBEAST_DEPLOYS_JOB_KEY, jk_….…,
 # made on the app's Settings, Rolling back). It asks Deploys whether someone asked on the page to roll back. When
@@ -56,7 +58,7 @@ $SELF $VERSION - run an app's deploy script and report it to My Beast Deploys
       it keeps are the folders of DIR, or the lines the command of --releases-from prints. --timeout stops a script
       that hangs (1800 s unless said). --check tries the settings and the key, and runs nothing.
 
-Needs MYBEAST_DEPLOYS_URL and MYBEAST_DEPLOYS_KEY (a server key: the project's Settings → Server keys), exported
+Needs MYBEAST_DEPLOYS_URL and MYBEAST_DEPLOYS_KEY (a server key: the project's Settings → Deploys keys), exported
 or in ${CONFIG_HINT}. job needs MYBEAST_DEPLOYS_JOB_KEY in its place (a job key: the app's
 Settings, Rolling back). It ends with the command's own exit code (2 for its own refusals; job also 1 when Deploys
 could not be reached or told).
@@ -127,7 +129,7 @@ settings() {
     if [ "$MODE" = job ]; then
         [ -n "$key" ] || die "MYBEAST_DEPLOYS_JOB_KEY is not set (a job key: the app's Settings, Rolling back), nor in $CONFIG_HINT"
     else
-        [ -n "$key" ] || die "MYBEAST_DEPLOYS_KEY is not set (a server key: the project's Settings → Server keys), nor in $CONFIG_HINT"
+        [ -n "$key" ] || die "MYBEAST_DEPLOYS_KEY is not set (a server key: the project's Settings → Deploys keys), nor in $CONFIG_HINT"
     fi
     case $MYBEAST_DEPLOYS_URL in
         https://* | http://localhost* | http://127.0.0.1* | http://*.localhost* | http://*.test*) ;;
@@ -140,7 +142,7 @@ settings() {
         [[ $key =~ ^jk_[a-z0-9]+\.[A-Za-z0-9_-]+$ ]] || die "MYBEAST_DEPLOYS_JOB_KEY does not look like a job key (jk_….…)"
     else
         case $key in
-            jk_*) die "MYBEAST_DEPLOYS_KEY holds a job key (jk_…): $MODE needs a server key (sk_…), made in the project's Settings → Server keys. A job key only serves $SELF job" ;;
+            jk_*) die "MYBEAST_DEPLOYS_KEY holds a job key (jk_…): $MODE needs a server key (sk_…), made in the project's Settings → Deploys keys. A job key only serves $SELF job" ;;
         esac
         [[ $key =~ ^sk_[a-z0-9]+\.[A-Za-z0-9_-]+$ ]] || die "MYBEAST_DEPLOYS_KEY does not look like a server key (sk_….…)"
     fi
