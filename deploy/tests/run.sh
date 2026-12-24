@@ -35,8 +35,8 @@ fresh() { # a clean stand-in for the next test
     rm -rf "$ROOT/state" && mkdir -p "$ROOT/state"
 }
 
-deploy() { # the CLI as a person runs it, with settings in the environment and no config file
-    env -u MYBEAST_DEPLOYS_KEY HOME="$ROOT/home" MYBEAST_DEPLOYS_CONFIG="$ROOT/none" MYBEAST_DEPLOY_TICK=0.2 \
+deploy() { # the CLI as a person runs it, with settings in the environment and no config file; in LOCALE, when it is set
+    env -u MYBEAST_DEPLOYS_KEY ${LOCALE:+LC_ALL="$LOCALE"} HOME="$ROOT/home" MYBEAST_DEPLOYS_CONFIG="$ROOT/none" MYBEAST_DEPLOY_TICK=0.2 \
         MYBEAST_DEPLOYS_URL="http://127.0.0.1:$PORT" MYBEAST_DEPLOYS_KEY="$KEY" "$CLI" "$@"
 }
 
@@ -114,6 +114,68 @@ out=$(deploy run --app demo --env staging -- env DEPLOY_PASSWORD=hunter2 sh -c '
 check 'the command never gets the key' same "$out" 'key: none id: 01a17d00-0000-7000-8000-000000000001'
 check 'a secret value is not sent' same "$(field "$ROOT/state/started.json" command)" 'env DEPLOY_PASSWORD=… sh -c echo\ \"key:\ \$\{MYBEAST_DEPLOYS_KEY:-none\}\ id:\ \$\{MYBEAST_DEPLOY_ID:-none\}\"'
 check 'nor anywhere in what was sent' [ -z "$(grep -rl hunter2 "$ROOT/state")" ]
+
+# --- nor a flag's: an underscore in its name, or the secret as the next word
+fresh
+out=$(deploy run --app demo --env staging -- echo --api_token=hunter2 --token hunter2 --db-password 'hunter2 and hunter2' --credentials anna:hunter2 --ask-pass site.yml --with-token shop --token -v --tag r1 2>/dev/null)
+check 'the command itself has it whole' same "$out" '--api_token=hunter2 --token hunter2 --db-password hunter2 and hunter2 --credentials anna:hunter2 --ask-pass site.yml --with-token shop --token -v --tag r1'
+check 'a secret flag is sent without its value' same "$(field "$ROOT/state/started.json" command)" 'echo --api_token=… --token … --db-password … --credentials … --ask-pass site.yml --with-token shop --token -v --tag r1'
+
+# --- nor one behind another name, or with dots and dashes in its own, or with a line break, a tab or a second = in it
+fresh
+pem=$'-----BEGIN PRIVATE KEY-----\nhunter2=\n-----END PRIVATE KEY-----'
+given=(--build-arg=NPM_TOKEN=hunter2 -var=db_password=hunter2 --from-literal=ssh-key=hunter2 "--build-arg=SSH_KEY=$pem" OPTS=--token=hunter2
+    --db.password=hunter2 web.password=hunter2 ssh-key=hunter2 "deploy.key=$pem" $'--api-token=hunter2\thunter2' --auth=hunter2
+    DB_PASSWORD==hunter2 --env=DB_PASSWORD==hunter2 TOKEN:=hunter2 --build-arg=ENV=staging --set=web.replicas=2 --no-auth=1)
+out=$(deploy run --app demo --env staging -- echo "${given[@]}" 2>/dev/null)
+check 'the command itself has each whole' same "$out" "${given[*]}"
+check 'they are sent without their values' same "$(field "$ROOT/state/started.json" command)" 'echo --build-arg=NPM_TOKEN=… -var=db_password=… --from-literal=ssh-key=… --build-arg=SSH_KEY=… OPTS=--token=… --db.password=… web.password=… ssh-key=… deploy.key=… --api-token=… --auth=… DB_PASSWORD=… --env=DB_PASSWORD=… TOKEN:=… --build-arg=ENV=staging --set=web.replicas=2 --no-auth=1'
+
+# --- the word after --token may begin with a dash: a key when it is long and has a digit or a blank, else the next flag
+fresh
+given=(--token -hunter2 --api-key -q9x_7Zr-Pd4== --password '-hunter and hunter' --secret "$pem" --credentials '' --token id=hunter2
+    --token -v --password - --token -p2222 --token --message=2words2 --token -Dx=hunter22 --secret id=npm,src=.npmrc --show-secrets staging)
+out=$(deploy run --app demo --env staging -- echo "${given[@]}" 2>/dev/null)
+check 'the command itself has it whole, dash and all' same "$out" "${given[*]}"
+check 'a key is not sent, a flag is' same "$(field "$ROOT/state/started.json" command)" 'echo --token … --api-key … --password … --secret … --credentials … --token … --token -v --password - --token -p2222 --token --message=2words2 --token -Dx=hunter22 --secret id=npm\,src=.npmrc --show-secrets staging'
+
+# --- a quoted line, a header and an address are sent as they are: Deploys takes a secret out of those
+fresh
+deploy run --app demo --env staging -- echo web-1 'cd shop && TOKEN=hunter2 ./ship' -H 'X-Api-Key: hunter2' https://anna:hunter2@git.example.test/shop >/dev/null 2>&1
+check 'only shell-quoted' same "$(field "$ROOT/state/started.json" command)" 'echo web-1 cd\ shop\ \&\&\ TOKEN=hunter2\ ./ship -H X-Api-Key:\ hunter2 https://anna:hunter2@git.example.test/shop'
+
+# --- what runs is what was typed, to the byte: the CLI only reads it. And the same is sent in every locale
+printf '#!/bin/sh\nprintf "<%%s>" "$@"\necho trouble >&2\nexit 7\n' >"$ROOT/words"
+chmod +x "$ROOT/words"
+given=('' '"' "it's" 'f*' '?ile' '$HOME `id` \ ~' $'a\tb\nc' - -- -n 'a&b;c|d>e' '🚀 Ä' '€ …' $'B\374cher.zip' $'\033[1m')
+IFS= read -r quoted <<'END'
+'' \" it\'s f\* \?ile \$HOME\ \`id\`\ \\\ ~ $'a\tb\nc' - -- -n a\&b\;c\|d\>e 🚀\ Ä €\ … $'B\374cher.zip' $'\E[1m'
+END
+for locale in C en_US.UTF-8 C.UTF-8 et_EE.UTF-8 xx_XX.UTF-8; do
+    fresh
+    LC_ALL=$locale "$ROOT/words" "${given[@]}" >"$ROOT/want" 2>&1
+    LOCALE=$locale deploy run --app demo --env staging -- "$ROOT/words" "${given[@]}" >"$ROOT/out" 2>"$ROOT/err"
+    code=$?
+    check "$locale: the command gets each word as it was, and the terminal what it prints" cmp "$ROOT/out" "$ROOT/want"
+    check "$locale: its exit code stays" same "$code" 7
+    check "$locale: the CLI adds its two lines and nothing else" same "$(grep -v 'cannot change locale' "$ROOT/err")" "mybeast-deploy: Deploy #1 of demo to staging: http://deploys.test/projects/p/apps/demo/deploys/1
+mybeast-deploy: Deploy #1 failed in 3s, release abc123: http://deploys.test/projects/p/apps/demo/deploys/1"
+    check "$locale: where it is not on the machine, bash says so once, as ever" [ "$(grep -c 'cannot change locale' "$ROOT/err")" -le 1 ]
+    check "$locale: the words are sent shell-quoted, no letter of them broken" same "$(field "$ROOT/state/started.json" command)" "$ROOT/words $quoted"
+done
+
+# --- of a long command Deploys takes 4,000 letters: the first ones are sent - letters, not bytes, in any locale
+umlauts=$(printf 'Ä%.0s' {1..4100})
+first=$(printf 'Ä%.0s' {1..3995})
+for locale in C en_US.UTF-8 C.UTF-8; do
+    fresh
+    out=$(LOCALE=$locale deploy run --app demo --env staging -- echo "$umlauts" 2>/dev/null)
+    check "$locale: the command itself has all of it" [ "$out" = "$umlauts" ]
+    check "$locale: its first 4,000 letters are sent" [ "$(field "$ROOT/state/started.json" command)" = "echo $first" ]
+done
+fresh
+LOCALE=C deploy run --app demo --env staging -- echo "${first%ÄÄÄÄÄÄÄÄ}" TOKEN=hunter2 more >/dev/null 2>&1
+check 'a … that is the last of them is sent whole' [ "$(field "$ROOT/state/started.json" command)" = "echo ${first%ÄÄÄÄÄÄÄÄ} TOKEN=…" ]
 
 # --- a rollback to a named release hands the script RELEASE
 fresh
@@ -198,7 +260,7 @@ mkdir -p "$ROOT/releases/v3.11.3" "$ROOT/releases/v3.11.4" "$ROOT/releases/v3.12
 : >"$ROOT/releases/v9.9.9"
 
 cron() { # the CLI with the job's settings in the environment and no config file; SERVER_KEY adds a server key to them
-    env -u MYBEAST_DEPLOYS_KEY -u MYBEAST_DEPLOYS_JOB_KEY -u JOB_KEY -u JOB_URL -u SERVER_KEY -u REQUEST_ID \
+    env -u MYBEAST_DEPLOYS_KEY -u MYBEAST_DEPLOYS_JOB_KEY -u JOB_KEY -u JOB_URL -u SERVER_KEY -u REQUEST_ID ${LOCALE:+LC_ALL="$LOCALE"} \
         HOME="$ROOT/home" MYBEAST_DEPLOYS_CONFIG="$ROOT/none" MYBEAST_DEPLOY_TICK=0.2 MYBEAST_DEPLOYS_STATE="$ROOT/job" \
         MYBEAST_DEPLOYS_URL="${JOB_URL:-$HERE}" MYBEAST_DEPLOYS_JOB_KEY="$JOB_KEY" ${SERVER_KEY:+MYBEAST_DEPLOYS_KEY="$SERVER_KEY"} "$CLI" "$@"
 }
@@ -246,7 +308,7 @@ check 'nothing waits: it ends 0' same "$code" 0
 check 'and says nothing' same "$out" ''
 check 'the pulse names the machine' same "$(field "$ROOT/state/asked.json" machine)" "$(hostname -s 2>/dev/null || uname -n)"
 check 'and the releases it keeps: folders only, the last by name first' same "$(field "$ROOT/state/asked.json" releases)" "$(printf 'v3.12.1\nv3.11.4\nv3.11.3')"
-check 'and its version' same "$(field "$ROOT/state/asked.json" cli_version)" 3
+check 'and its version' same "$(field "$ROOT/state/asked.json" cli_version)" 4
 check 'it is no check' same "$(field "$ROOT/state/asked.json" check)" ''
 check 'one call, to ask' same "$(cat "$ROOT/state/requests")" 'POST /api/v1/job/ask '
 check 'nothing was run' absent "$ROOT/ran"
@@ -631,6 +693,21 @@ check 'Deploys is told the command' same "$(field "$ROOT/state/tested.json" comm
 check 'nothing was run' absent "$ROOT/ran"
 check 'nothing was started' same "$(count starts)" 0
 check 'it ends 0' same "$code" 0
+
+anew
+waits v3.11.4 ',"test":true'
+out=$(job -- true --build-arg=NPM_TOKEN=hunter2 --token -hunter2 2>&1)
+check 'a secret in it is not said' same "$out" "mybeast-deploy: took a test from the page. It would run: RELEASE=v3.11.4 true --build-arg=NPM_TOKEN=… --token …. Nothing was run."
+check 'nor told' same "$(field "$ROOT/state/tested.json" command)" 'true --build-arg=NPM_TOKEN=… --token …'
+
+anew
+waits v3.11.4 ',"test":true'
+LOCALE=C job -- true "$umlauts" >/dev/null 2>&1
+check 'of a long command a test tells the first 1,000 letters, in the C locale of cron too' [ "$(field "$ROOT/state/tested.json" command)" = "true $(printf 'Ä%.0s' {1..995})" ]
+anew
+waits v3.11.4
+LOCALE=C job -- true "$umlauts" >/dev/null 2>&1
+check 'and a start 4,000' [ "$(field "$ROOT/state/job-started.json" command)" = "true $first" ]
 
 anew
 waits v3.11.4 ',"test":true'

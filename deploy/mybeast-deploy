@@ -28,7 +28,7 @@
 
 set -euo pipefail
 
-VERSION=3
+VERSION=4
 SELF=${0##*/}
 
 say() { printf '%s: %s\n' "$SELF" "$*" >&2; }
@@ -203,28 +203,83 @@ said() { # $1 code, $2 file
 # --------------------------------------------------------------------------------------------- what is sent of it
 
 # A command as it is shown and sent: shell-quoted, and the value of anything that looks like a secret taken out
-# (DEPLOY_PASSWORD=… make deploy). The service masks it again.
+# (DEPLOY_PASSWORD=… make deploy, ./ship --token …, docker build --build-arg=NPM_TOKEN=… .). The service masks it
+# again, and there a quoted line, a header and a web address too: they are sent as they are.
 secretish() { # $1 a name → true when it reads like a secret's
-    local upper
-    upper=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
-    case $upper in *PASSWORD* | *PASSWD* | *PASS* | *SECRET* | *TOKEN* | *KEY* | *CREDENTIAL*) return 0 ;; esac
+    case $1 in *PASSWORD* | *PASSWD* | *PASS* | *SECRET* | *TOKEN* | *KEY* | *CREDENTIAL*) return 0 ;; esac
     return 1
 }
 
-shown_command() {
-    local arg out='' name
+# A flag whose next word is the secret: --token x. Not one that asks for it, goes without or only shows it: --ask-pass,
+# --no-token, --list-keys.
+takes_secret() { # $1 a word → true when it is such a flag
+    if [[ $1 =~ ^--?(ASK|NO|SKIP|WITH|WITHOUT|SHOW|LIST|HIDE)[_-] ]] || [[ $1 =~ (BY|COM)PASS$ ]]; then return 1; fi
+    [[ $1 =~ ^--?([A-Z0-9_.-]*(PASSWORD|PASSWD|PASSPHRASE|PASSCODE|PASS|SECRET|TOKEN|CREDENTIAL|(API|ACCESS|AUTH|SECRET)[_-]?KEY)S?|AUTH)$ ]]
+}
+
+# For $( ) alone, where its two settings end with it: capital and small letters are the same to the names above, and a
+# letter is what the C locale calls one. Elsewhere A-Z takes in others, and bash 3.2 escapes half of an Ä. A local
+# LC_ALL would not do: bash complains again, on its way back, of a locale the machine does not have.
+shown_command() { # $@ a command → the line
+    local arg name names rest quoted before='' out=''
+    local beyond=$'[\302-\337][\200-\277]|[\340-\357][\200-\277][\200-\277]|[\360-\364][\200-\277][\200-\277][\200-\277]'
+    beyond=$'^([^\200-\377]*)'"(($beyond)+)"
+    LC_ALL=C
+    shopt -s nocasematch
     for arg in "$@"; do
-        if [[ $arg =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]] && secretish "${BASH_REMATCH[1]}"; then
-            arg="${BASH_REMATCH[1]}=…"
-            out="$out $arg"
-        elif [[ $arg =~ ^(--?[A-Za-z0-9-]+)= ]] && secretish "${BASH_REMATCH[1]}"; then
-            name=${BASH_REMATCH[1]}
-            out="$out $name=…"
-        else
-            out="$out $(printf '%q' "$arg")"
+        # The word after --token is the secret. Not the next flag, nor docker's --secret id=npm, which only names one. But
+        # a key can begin with a dash as well, one random one in 64 does: it is long and has a digit, or a blank in it.
+        if [ -n "$before" ] && ! [[ $before == *secret && $arg == id=* ]]; then
+            if [[ $arg != -* ]] || [[ ${arg%%=*} == *[[:space:]]* ]] ||
+                [[ $arg =~ ^-[^-=][^=]{6,}=*$ && $arg == *[0-9]* ]]; then
+                before=''
+                out="$out …"
+                continue
+            fi
         fi
+        before=''
+        # NAME=x and --name=x, and one name behind another: --build-arg=NAME=x.
+        names='' rest=$arg
+        while [[ $rest =~ ^([A-Za-z0-9_.-]+[+:]?)= ]]; do
+            name=${BASH_REMATCH[1]}
+            names="$names$name="
+            rest=${rest#*=}
+            if secretish "$name" || takes_secret "$name"; then
+                out="$out $names…"
+                continue 2
+            fi
+        done
+        if takes_secret "$arg"; then before=$arg; fi
+        # Letters beyond ASCII stay as they are, and bash quotes what is between them.
+        quoted=''
+        while [[ $arg == *[$'\200'-$'\377']* && $arg =~ $beyond ]]; do
+            arg=${arg:${#BASH_REMATCH[0]}}
+            rest=${BASH_REMATCH[2]}
+            printf -v name '%q' "${BASH_REMATCH[1]}"
+            quoted="$quoted${name#\'\'}$rest"
+        done
+        printf -v name '%q' "$arg"
+        [ -n "$arg" ] || [ -z "$quoted" ] || name=''
+        out="$out $quoted$name"
     done
     printf '%s' "${out# }"
+}
+
+# For $( ) alone. Deploys takes 4,000 letters of a command, and ${x:0:4000} is bytes in the C locale, which is cron's:
+# it would cut an Ä, or the … itself, in two.
+letters() { # $1 how many, $2 a text → its first ones
+    local left=$1 at=0 part
+    LC_ALL=C
+    [ "${#2}" -gt "$left" ] || at=${#2}
+    while [ "$left" -gt 0 ] && [ "$at" -lt "${#2}" ]; do
+        part=${2:at:100} # a bite at a time: bash 3.2 takes seconds to take much out of a long text
+        part=${part:0:left}
+        at=$((at + ${#part}))
+        part=${part//[$'\200'-$'\277']/} # the first byte of a letter counts, not those that follow it
+        left=$((left - ${#part}))
+    done
+    while [[ ${2:at:1} == [$'\200'-$'\277'] ]]; do at=$((at + 1)); done
+    printf '%s' "${2:0:at}"
 }
 
 # What the machine says about itself: the commit and the person, as git and the system know them.
@@ -417,7 +472,7 @@ register() { # → DEPLOY_ID, DEPLOY_URL, DEPLOY_TITLE (empty when the service d
         --data-urlencode "app=$APP" \
         --data-urlencode "environment=$ENVIRONMENT" \
         --data-urlencode "kind=$kind" \
-        --data-urlencode "command=$SHOWN" \
+        --data-urlencode "command=$(letters 4000 "$SHOWN")" \
         ${COMMIT:+--data-urlencode "commit=$COMMIT"} \
         --data-urlencode "commit_subject=$SUBJECT" \
         --data-urlencode "branch=$BRANCH" \
@@ -904,7 +959,7 @@ refuse() { # $1 why, for Deploys (one line, 200 characters at most); $2 the same
 
 start_call() { # one start of $REQUEST → the HTTP status; the answer in $WORK/started
     api POST "/api/v1/job/requests/$REQUEST/start" "$WORK/started" 15 \
-        --data-urlencode "command=${SHOWN:0:4000}" --data-urlencode "machine=${MACHINE:0:120}" \
+        --data-urlencode "command=$(letters 4000 "$SHOWN")" --data-urlencode "machine=${MACHINE:0:120}" \
         --data-urlencode "os_user=${OS_USER:0:64}" --data-urlencode "cli_version=$VERSION"
 }
 
@@ -1182,7 +1237,7 @@ job() {
     # 6. A test from the page: what it would run, said here and to Deploys. Nothing is run.
     if [ "$drill" = true ]; then
         say "took a test from the page. It would run: RELEASE=$WANTED $SHOWN. Nothing was run."
-        code=$(api POST "/api/v1/job/requests/$REQUEST/tested" "$WORK/told" 15 --data-urlencode "command=${SHOWN:0:1000}")
+        code=$(api POST "/api/v1/job/requests/$REQUEST/tested" "$WORK/told" 15 --data-urlencode "command=$(letters 1000 "$SHOWN")")
         [ "$code" = 200 ] || {
             say "Deploys could not be told of the test ($(said "$code" "$WORK/told"))"
             exit 1

@@ -51,8 +51,13 @@ mybeast-deploy status --app shop --env staging
   reported in part), and mybeast-deploy says so; a log that did not all arrive is kept in
   `$TMPDIR/mybeast-deploy-<id>.log`. A deploy whose end was never reported is marked lost after 10 minutes.
 - It ends with the command's own exit code (2 for its own refusals). The command gets `MYBEAST_DEPLOY_ID` and
-  `MYBEAST_DEPLOY_PAGE` (the deploy's page), never `MYBEAST_DEPLOYS_KEY`. A secret-looking value on the command line
-  (`DEPLOY_PASSWORD=…`, `--token=…`) is not sent.
+  `MYBEAST_DEPLOY_PAGE` (the deploy's page), never `MYBEAST_DEPLOYS_KEY`.
+- **A secret on the command line** with its name beside it is not sent: `DEPLOY_PASSWORD=…` and `--token=…`, and from
+  version 4 also `--token …`, `--api_token=…`, `--auth=…` and `--build-arg=NPM_TOKEN=…`. Flags like `--key` and
+  `--private-key` want their `=`: the word after them is mostly a file, and is sent. A secret inside a quoted line
+  (`ssh web-1 "cd shop && TOKEN=… ./ship"`), in a header or in an address with a password is sent. Deploys looks
+  through the command again before it keeps it, but does not find every secret. One with nothing beside it
+  (`./ship hunter2`) is sent and kept: have your script read it itself.
 
 ## The job
 
@@ -175,8 +180,16 @@ export MYBEAST_DEPLOYS_URL=http://127.0.0.1:8099 MYBEAST_DEPLOYS_JOB_KEY=jk_test
 
 They run the CLI against `tests/fake-service.php` (a stand-in of the API on `php -S`) in a throwaway git checkout:
 what it sends, the log byte for byte, a lost answer resent, batches of at most 256 KB, exit codes, secrets kept back,
+<<<<<<< HEAD
 `--to`, the app's own command and its yes, the service down, the config file. And the job: the pulse, a request from
 its start to its end, each refusal (a release it does not keep, `..`, a leading dash, an id that is no uuid, another
 app's key, an environment that was renamed), a start nobody confirms, a script that hangs, the job stopped or killed
 while the script runs, two runs at once, what the journal owes, a test request, trouble said once an hour, each key
 refused where the other belongs, `--check`.
+=======
+the command itself untouched, a command longer than Deploys takes, `--to`, the app's own command and its yes, the
+service down, the config file. And the job: the pulse, a request from its start to its end, each refusal (a release
+it does not keep, `..`, a leading dash, an id that is no uuid, another app's key), a start nobody confirms, a script
+that hangs, the job stopped or killed while the script runs, two runs at once, what the journal owes, a test request,
+trouble said once an hour, each key refused where the other belongs, `--check`.
+>>>>>>> 7b5364a (Hold back more secrets before a command is sent)

@@ -50,6 +50,11 @@ if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer '.($job ? $jobKey : $key)
     $answer(401, ['message' => 'unauthenticated']);
 }
 
+// Deploys takes 4,000 letters of a command.
+if (preg_match_all('/./su', (string) ($_POST['command'] ?? '')) > 4000) {
+    $answer(422, ['message' => 'The command field must not be greater than 4000 characters.']);
+}
+
 $id = '01a17d00-0000-7000-8000-000000000001';
 $url = 'http://deploys.test/projects/p/apps/demo/deploys/1';
 $runs = $job ? '/api/v1/job/deploys' : '/api/v1/deploys';

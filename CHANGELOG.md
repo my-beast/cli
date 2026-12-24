@@ -23,6 +23,14 @@
 - `mybeast-deploy job`: when its environment was renamed at My Beast and its line still says the old name, the job
   refuses the rollback it is handed, so the page says at once why it does not run. Before, the page waited for it until
   its ten minutes were over.
+- `mybeast-deploy` keeps back more of the secrets on a command line (mybeast-deploy 4). Until now it took out
+  `DEPLOY_PASSWORD=…` and `--token=…`. Now also the word after a flag (`--token …`), a flag with an underscore or a dot
+  in its name (`--api_token=…`, `--db.password=…`), `--auth=…`, and a name behind another one
+  (`--build-arg=NPM_TOKEN=…`, `-var=db_password=…`). The command itself gets every word as it was typed. What is still
+  sent: `deploy/README.md`.
+- `mybeast-deploy`: a deploy whose command is longer than 4,000 letters, or holds an `Ä` or an emoji on a Mac, is
+  recorded. Deploys could not take such a line, and the deploy ran unreported. Of a long one the first 4,000 letters
+  are sent, never half a letter, under cron too.
 
 ## 0.3.0 - 2026-11-17
 
