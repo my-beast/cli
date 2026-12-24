@@ -807,7 +807,7 @@ ask() { # $1 "check" for a check, which takes nothing → the HTTP status; the a
 }
 
 # The answer says what the key is for: this app in this environment, or the job stops before anything else.
-for_this_job() { # → 1 with WHY when it is for something else
+for_this_job() { # → 1 with WHY when it is for something else, 2 when that is this app under another environment's name
     local app environment
     app=$(json app "$WORK/asked")
     environment=$(json environment "$WORK/asked")
@@ -817,6 +817,7 @@ for_this_job() { # → 1 with WHY when it is for something else
     fi
     [ "$app" != "$APP" ] || [ "$environment" != "$ENVIRONMENT" ] || return 0
     WHY="this key is for ${app:0:40} in ${environment:0:32}, not $APP in $ENVIRONMENT: check --app and --env, or the key"
+    [ "$app" != "$APP" ] || return 2
     return 1
 }
 
@@ -1135,10 +1136,16 @@ job() {
         hourly "$(said "$code" "$WORK/asked")"
         exit 1
     fi
-    for_this_job || die "$WHY"
+    REQUEST=$(json request "$WORK/asked")
+    for_this_job || {
+        # The environment was renamed at id, say, and this line still has its old name. What came with the answer is this
+        # job's now, and would lie as taken until its time is up: the page hears at once why it is not run. Another app's
+        # is not this machine's to end: that app's own job may still run it.
+        [ $? = 2 ] && [[ $REQUEST =~ $UUID ]] && refuse "$WHY" "$WHY"
+        die "$WHY"
+    }
 
     # 5. Nothing waits: cron's log stays empty.
-    REQUEST=$(json request "$WORK/asked")
     [ -n "$REQUEST" ] || exit 0
 
     WANTED=$(json release "$WORK/asked")

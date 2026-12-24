@@ -20,6 +20,9 @@
 - `mybeast-errors gate --staging`: the gate ends 1 as well while an issue the release made where it ran before
   production (staging) is still open there and production never had it, whatever `--env` is asked about. The answer
   lists them under "Before production", with how much that environment heard of the release.
+- `mybeast-deploy job`: when its environment was renamed at My Beast and its line still says the old name, the job
+  refuses the rollback it is handed, so the page says at once why it does not run. Before, the page waited for it until
+  its ten minutes were over.
 
 ## 0.3.0 - 2026-11-17
 

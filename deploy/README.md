@@ -64,6 +64,9 @@ rollback script. `mybeast-deploy job` is that job (from version 3). One run asks
 * * * * * $HOME/.local/bin/mybeast-deploy job --app web --env production --releases-dir $HOME/web/releases -- $HOME/bin/rollback-web
 ```
 
+`--env` is the environment's name at My Beast. When you rename it there, change this line too. Until then the job runs
+nothing, and the page says why as soon as someone asks to roll back.
+
 Its settings, in `~/.config/mybeast/deploys.env` (`chmod 600`):
 
 ```bash
@@ -174,6 +177,6 @@ They run the CLI against `tests/fake-service.php` (a stand-in of the API on `php
 what it sends, the log byte for byte, a lost answer resent, batches of at most 256 KB, exit codes, secrets kept back,
 `--to`, the app's own command and its yes, the service down, the config file. And the job: the pulse, a request from
 its start to its end, each refusal (a release it does not keep, `..`, a leading dash, an id that is no uuid, another
-app's key), a start nobody confirms, a script that hangs, the job stopped or killed while the script runs, two runs
-at once, what the journal owes, a test request, trouble said once an hour, each key refused where the other belongs,
-`--check`.
+app's key, an environment that was renamed), a start nobody confirms, a script that hangs, the job stopped or killed
+while the script runs, two runs at once, what the journal owes, a test request, trouble said once an hour, each key
+refused where the other belongs, `--check`.

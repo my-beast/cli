@@ -368,6 +368,36 @@ check 'it ends 2' same "$code" 2
 check 'nothing was run' absent "$ROOT/ran"
 check 'nothing was refused or started: one call, to ask' same "$(cat "$ROOT/state/requests")" 'POST /api/v1/job/ask '
 
+# --- its environment was renamed at id, and the line in cron says the old name: what it was handed is refused at once
+anew
+waits v3.11.4 ',"environment":"live"'
+out=$(job -- touch "$ROOT/ran" 2>&1)
+code=$?
+check 'a renamed environment: said here, and that Deploys knows' same "$out" 'mybeast-deploy: not run: this key is for demo in live, not demo in staging: check --app and --env, or the key. Deploys was told.'
+check 'it ends 0, as with every request it will not run' same "$code" 0
+check 'the page has the same words' same "$(field "$ROOT/state/refused.json" why)" 'this key is for demo in live, not demo in staging: check --app and --env, or the key'
+check 'of that request' same "$(field "$ROOT/state/refused.json" request)" "$REQUEST"
+check 'nothing was run' absent "$ROOT/ran"
+check 'nor started: two calls' same "$(cat "$ROOT/state/requests")" "$(printf 'POST /api/v1/job/ask \nPOST /api/v1/job/requests/%s/refuse ' "$REQUEST")"
+out=$(job -- touch "$ROOT/ran" 2>&1)
+code=$?
+check 'nothing waits any more: said alone' same "$out" 'mybeast-deploy: this key is for demo in live, not demo in staging: check --app and --env, or the key'
+check 'it ends 2' same "$code" 2
+
+anew
+waits v3.11.4 ',"environment":"live","test":true'
+out=$(job -- touch "$ROOT/ran" 2>&1)
+check 'a test from the page: the same' same "$(field "$ROOT/state/refused.json" why)" 'this key is for demo in live, not demo in staging: check --app and --env, or the key'
+check 'it is not said to have been taken' lacks "$out" 'took a test'
+check 'nothing was run' absent "$ROOT/ran"
+
+anew
+REQUEST_ID='../../deploys' waits v3.11.4 ',"environment":"live"'
+out=$(job -- touch "$ROOT/ran" 2>&1)
+code=$?
+check 'an id that is no uuid goes into no address: one call, to ask' same "$(cat "$ROOT/state/requests")" 'POST /api/v1/job/ask '
+check 'the wrong name is said all the same' same "$out:$code" 'mybeast-deploy: this key is for demo in live, not demo in staging: check --app and --env, or the key:2'
+
 # --- no report, no run: a start nobody confirms runs nothing, and the next run says so to Deploys
 anew
 waits v3.11.4
