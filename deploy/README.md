@@ -42,9 +42,9 @@ mybeast-deploy status --app shop --env staging
 - A deploy sends the checkout's **last 50 commits** (hash, author, subject; from version 2): the service keeps the
   ones since what is live there, so the deploy's page says what it brings. A rollback sends none.
 - The command **keeps the terminal**: its prompts (the deploy password, "type production", "type fresh") work as
-  without the wrapper, and what is typed there never reaches the service. Its output goes to the terminal at once and
-  to the service every 2 s (colours and all; the service shows it plain). A batch whose answer is lost is sent again
-  and kept once.
+  without the wrapper, and what is typed at a hidden prompt never reaches the service. Its output goes to the terminal
+  at once and to the service every 2 s (colours and all; the service shows it plain). A batch whose answer is lost is
+  sent again and kept once.
 - **Ctrl-C** goes to the command, as always: its own clean-up runs, and the deploy is reported as stopped.
 - **The service down** never stops a deploy whose command follows `--`. Without one, mybeast-deploy cannot read the
   app's own command, and stops with exit code 2 before running anything. Otherwise the deploy runs unreported (or
@@ -91,7 +91,8 @@ MYBEAST_DEPLOYS_JOB_KEY=jk_….…   # the app's Settings, Rolling back: for one
 - A release's name is 1-64 letters, digits and `. _ + -`, and starts with a letter or a digit. Other folders are
   not releases to the job.
 - It runs with no terminal and nothing to read, so it cannot ask anything.
-- It ends with 0 only when the app runs on that release. Any other exit code is reported as a failed rollback.
+- It ends with 0 only when the app runs on that release. Any other exit code is reported as a failed rollback, except
+  130, the code of Ctrl-C: that one is reported as stopped.
 - It has `--timeout` seconds (1800 unless said). Past that the job stops it with everything it started (TERM, then
   KILL 10 s later), and the rollback is reported as failed. When the job itself is stopped or killed, the script is
   stopped with it.
@@ -120,8 +121,9 @@ mybeast-deploy: Deploys heard this machine as web-1.
   its output every 2 s and reports how it ended. It ends with the script's own exit code. The script's output also
   goes to the job's own output, so cron mails it or your `>>` keeps it.
 - **A test from the page** ("Send a test"): it says what it would run, tells Deploys, and runs nothing.
-- **It will not run it:** the release is not kept here any more, the command is not there, 6 rollbacks began in the
-  last hour. It says why, here and to Deploys, which shows it on the page.
+- **It will not run it:** the command is not there, or 6 rollbacks began in the last hour. It says why, here and to
+  Deploys, which shows it on the page. When the release is not kept here any more, Deploys refuses the rollback itself,
+  from the list the job sent, and this log says nothing.
 - **Deploys cannot be reached, or the key is refused:** exit code 1. It says so once an hour, not every minute.
 - **Another run is still at work** (a rollback takes longer than a minute): it leaves at once, with 0 and no output.
 
@@ -130,7 +132,8 @@ mybeast-deploy: Deploys heard this machine as web-1.
 - It never takes a command, a path or an option from the service: only a request's id and a release's name.
 - It never runs a release it does not see on this server.
 - It never runs what Deploys was not told is starting. No answer to the start: the script does not run, the job
-  says so, and the next run tells Deploys it was not run. It does not run it late.
+  says so, and the next run asks about it again. If Deploys has given the request back by then, the job can take it
+  again and run it, up to 10 minutes after someone asked.
 - It never runs the same request twice, two scripts at once, or more than 6 an hour
   (`MYBEAST_DEPLOY_JOB_MAX_PER_HOUR`).
 - It never hands the script a key.
