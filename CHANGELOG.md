@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-26
 
 - `mybeast-vulnerabilities push --image NAME=IMAGE` (mybeast-vulnerabilities 2): an app's images go with its lock
   files - up to 10, each named as the app calls it. Of an Alpine image on the machine it sends apk's database and
