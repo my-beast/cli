@@ -183,16 +183,8 @@ export MYBEAST_DEPLOYS_URL=http://127.0.0.1:8099 MYBEAST_DEPLOYS_JOB_KEY=jk_test
 
 They run the CLI against `tests/fake-service.php` (a stand-in of the API on `php -S`) in a throwaway git checkout:
 what it sends, the log byte for byte, a lost answer resent, batches of at most 256 KB, exit codes, secrets kept back,
-<<<<<<< HEAD
-`--to`, the app's own command and its yes, the service down, the config file. And the job: the pulse, a request from
-its start to its end, each refusal (a release it does not keep, `..`, a leading dash, an id that is no uuid, another
-app's key, an environment that was renamed), a start nobody confirms, a script that hangs, the job stopped or killed
-while the script runs, two runs at once, what the journal owes, a test request, trouble said once an hour, each key
-refused where the other belongs, `--check`.
-=======
 the command itself untouched, a command longer than Deploys takes, `--to`, the app's own command and its yes, the
 service down, the config file. And the job: the pulse, a request from its start to its end, each refusal (a release
-it does not keep, `..`, a leading dash, an id that is no uuid, another app's key), a start nobody confirms, a script
-that hangs, the job stopped or killed while the script runs, two runs at once, what the journal owes, a test request,
-trouble said once an hour, each key refused where the other belongs, `--check`.
->>>>>>> 7b5364a (Hold back more secrets before a command is sent)
+it does not keep, `..`, a leading dash, an id that is no uuid, another app's key, an environment that was renamed), a
+start nobody confirms, a script that hangs, the job stopped or killed while the script runs, two runs at once, what
+the journal owes, a test request, trouble said once an hour, each key refused where the other belongs, `--check`.
